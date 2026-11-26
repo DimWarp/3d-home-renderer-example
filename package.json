@@ -14,10 +14,18 @@
     "verify:legacy": "node tools/verify.mjs --url legacy/scene.html --vs legacy --strict",
     "verify:vs-legacy": "node tools/verify.mjs --url pages/interior.html --vs legacy --max-mean 0.02",
     "shot": "node tools/capture.mjs",
-    "diff": "node tools/compare.mjs"
+    "diff": "node tools/compare.mjs",
+    "dev": "vite",
+    "preview": "vite preview"
   },
   "devDependencies": {
     "pngjs": "^7.0.0",
-    "puppeteer-core": "^23.11.1"
+    "puppeteer-core": "^23.11.1",
+    "three": "0.187.0",
+    "@types/three": "0.187.0",
+    "vite": "^6.0.0"
+  },
+  "dependencies": {
+    "3d-home-renderer": "file:../3d-home-renderer"
   }
 }

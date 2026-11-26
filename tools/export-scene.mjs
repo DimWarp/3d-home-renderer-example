@@ -173,6 +173,9 @@ const data = await page.evaluate((precision) => {
             metalness: m.metalness ?? 0,
             alpha: m.transparent ? 'blend' : 'opaque',
             doubleSided: m.side === 2,
+            emissive: (m.emissive && m.emissiveIntensity > 0)
+              ? { color: hex(m.emissive), intensity: m.emissiveIntensity }
+              : null,
           },
           _source: { color: hex(m.color), hasMap: !!m.map, avgColor: avg, name: m.name || null },
         };
@@ -188,7 +191,10 @@ const data = await page.evaluate((precision) => {
       asset: id,
       matrix: matrix.map(r),
       materials: mid ? [mid] : [],
-      renderState: { visible: true, castShadow: true, receiveShadow: true },
+      // 单件物件（solo）有真实的投影开关；合并件（batch）读不到，按"遮挡体"处理
+      renderState: mesh
+        ? { visible: mesh.visible, castShadow: mesh.castShadow, receiveShadow: mesh.receiveShadow }
+        : { visible: true, castShadow: true, receiveShadow: true },
       dynamic: o.grp === 'furn',
       _source: { name: o.name, grp: o.grp },
     });
@@ -225,8 +231,8 @@ const data = await page.evaluate((precision) => {
       type: 'spot', pos: v3(d.lamp.position), color: hex(d.lamp.color),
       intensity: d.lamp.intensity, distance: d.lamp.distance ?? 0,
       decay: d.lamp.decay ?? 2, shadow: !!d.lamp.castShadow,
-      _angle: deg(d.lamp.angle), _penumbra: d.lamp.penumbra,
-      _target: v3(d.lamp.target.position),
+      angle: d.lamp.angle, penumbra: d.lamp.penumbra,
+      target: v3(d.lamp.target.position),
     });
   }
   if (d.fill) {
@@ -254,7 +260,8 @@ const data = await page.evaluate((precision) => {
     materials,
     items,
     lights: { slots },
-    env: { preset: 'interior-day', intensity: 1, rotation: 0, exposure: 1 },
+    // 参考场景按材质把 envMapIntensity 设为 0.7，这里统一折成环境强度
+    env: { preset: 'interior-day', intensity: 0.7, rotation: 0, exposure: 1 },
   };
 }, Number(args.precision ?? 4));
 
