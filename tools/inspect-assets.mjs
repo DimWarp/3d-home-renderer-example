@@ -182,7 +182,8 @@ if (args.includes('--manifest')) {
   });
 
   const gaps = [];
-  if (!items.some(i => i.skins)) gaps.push('骨骼角色（人物 / 宠物）—— 非实例化通道目前没有任何样本');
+  // 角色不做（家装无人物），骨骼不是缺口。若哪天要验 v2，取消下面这行注释。
+  // if (!items.some(i => i.skins)) gaps.push('骨骼角色（人物 / 宠物）');
   if (!items.some(i => i.file.startsWith('glass/'))) gaps.push('玻璃隔断（透明排序、不投影）');
   if (!items.some(i => i.file.startsWith('textures/'))) gaps.push('独立贴图（材质叠加层需要真实贴图才看得出效果）');
   if (!items.some(i => i.morph)) gaps.push('morph 变形（窗帘布褶一类）');
