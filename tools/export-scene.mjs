@@ -165,10 +165,29 @@ const data = await page.evaluate((precision) => {
         const avg = avgColor(m);
         const matId = 'mat-' + String(matIdByUUID.size + 1).padStart(2, '0');
         matIdByUUID.set(m.uuid, matId);
+
+        /* 程序化基底：只有库真的实现了的才声明，其余一律 generic。
+           k=1 是木材（年轮 + 导管孔），库里的基底名 oak；胡桃木/深色木只是配色不同。 */
+        const def = m.userData?.def || {};
+        const baseName = def.k === 1 ? (['oak', 'walnut', 'darkwood', 'whiteoak'].includes(def.id) ? def.id : 'oak') : 'generic';
+        const surface = baseName !== 'generic' && def.k === 1 && Array.isArray(def.c)
+          ? { size: def.size, colors: def.c, params: def.p, seed: def.seed ?? 0 }
+          : undefined;
+
+        /* 世界空间细节层：所有材质都有（涂料 22 / 木 30 / 织物 85 周期每米），
+           它就是"表面颗粒"的来源，少了这层纯色材质会像塑料 */
+        const patch = def.patch;
+        const bump = patch && patch.detail > 0
+          ? { scale: patch.detailScale, amount: patch.detail, aspect: patch.aspect || [1, 1, 1] }
+          : undefined;
+
         materials[matId] = {
-          base: 'generic',
+          base: baseName,
+          ...(surface ? { surface } : {}),
+          ...(bump ? { bump } : {}),
           pbr: {
-            color: avg ?? hex(m.color),
+            // 有程序化基底时配色在 surface 里，这里必须是白：否则两层颜色相乘
+            color: surface ? '#ffffff' : (avg ?? hex(m.color)),
             roughness: m.roughness ?? 1,
             metalness: m.metalness ?? 0,
             alpha: m.transparent ? 'blend' : 'opaque',

@@ -54,6 +54,10 @@ for (const [id, a] of Object.entries(data.assets)) {
 // 调试用：?lights=sun 只看某几盏灯，用来定位"这块亮是哪个光源贡献的"
 const q = new URLSearchParams(location.search);
 if (q.has('noenv')) ir.env = { ...ir.env, intensity: 0 };
+// ?nodetail：关掉世界空间细节层，用来判断"画面变暗/发灰"是不是这一层造成的
+if (q.has('nodetail')) {
+  for (const m of Object.values(ir.materials)) delete m.bump;
+}
 if (q.has('noshadow')) {
   for (const it of ir.items) it.renderState.castShadow = false;
   for (const s of ir.lights.slots) if (s) s.shadow = false;
