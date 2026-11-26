@@ -127,14 +127,15 @@ for (const job of jobs) {
     }
     // 每个机位先复位到"全开"，再按 off 列表关掉；否则上一个机位的开关会漏到下一个
     const ALL = ['ao', 'bloom', 'grade', 'dof', 'fog', 'dust', 'detail', 'env'];
-    for (const id of ALL) {
+    const set = (id, on) => {
+      /* 新页面用 __dbg.setToggle（库的 setPipeline），legacy 用 DOM 按钮。
+         两条路必须等价：基线里 `off` 写了什么，画面就得真的关掉什么。 */
+      if (d.setToggle && d.setToggle(id, on)) return;
       const b = document.getElementById(id);
-      if (b && !b.classList.contains('on')) b.click();
-    }
-    for (const id of (v.off || [])) {
-      const b = document.getElementById(id);
-      if (b && b.classList.contains('on')) b.click();
-    }
+      if (b && b.classList.contains('on') !== on) b.click();
+    };
+    for (const id of ALL) set(id, true);
+    for (const id of (v.off || [])) set(id, false);
     return 'ok';
   }, job, job.position ? job : null);
 
