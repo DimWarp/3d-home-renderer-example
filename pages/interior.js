@@ -39,6 +39,7 @@ const ir = {
   items: data.items,
   lights: data.lights,
   env: data.env,
+  atmosphere: data.atmosphere,
 };
 
 for (const [id, a] of Object.entries(data.assets)) {
@@ -110,6 +111,7 @@ window.__dbg = {
   scene: null,
   camera,
   controls,
+  ir,
   objects: ir.items,
   warnings,
   stats: () => renderer.stats,

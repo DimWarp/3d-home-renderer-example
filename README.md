@@ -15,6 +15,21 @@
 
 ## 快速开始
 
+**一行启动**（装依赖 → 构建库 → 起 dev server）：
+
+```bash
+./start.sh            # macOS / Linux / Git Bash
+start.bat             # Windows cmd
+```
+
+起好后打开 `http://localhost:5178/pages/interior.html`。
+
+`start.sh --no-build` 跳过库构建（库没改过时更快）；`--rebuild` 强制重装依赖。
+**改了库的源码必须重新构建**——示例消费的是库的 `dist/`，不是源码；
+想在另一个终端开 watch：`cd ../3d-home-renderer && npm run dev:lib`。
+
+## 手动跑工具
+
 ```bash
 npm install
 npm run scene:check                              # 校验参考场景未被改动
@@ -35,7 +50,15 @@ node tools/compare.mjs .cache/ref/overview.png .cache/lib/overview.png --out .ca
 
 - ✅ **M1-0 完成**：固定机位截图工具链、参考场景冻结、数值自检路径打通
 - ✅ 场景与库同版本：**three 0.187.0**
-- ⬜ `pages/interior.html`：等库的 M1-4
+- ✅ `pages/interior.html` 已能出图：库的 M1-4（几何/材质/灯）与 M1-6（AO/雾/景深/辉光/调色）都已接上
+- ⬜ 材质质感（木地板板缝、石灰洗刷痕、织物）→ 等库的 M2
+
+页面上有四个诊断参数，用来二分"这块亮/暗是谁造成的"：
+
+```
+?lights=sun      只看太阳        ?noenv=1     关环境光
+?noshadow=1      关阴影          ?lights=sun&noenv=1   最干净的窗棂影子
+```
 
 ## 固定机位
 

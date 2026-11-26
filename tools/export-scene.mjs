@@ -248,6 +248,53 @@ const data = await page.evaluate((precision) => {
     });
   }
 
+  /* ── 空气：体积盒 + 窗口矩形 ──
+     这两样在参考场景里是写死在 shader 里的常数，库不能假设户型，所以必须随场景导出：
+     - 体积盒：只取"壳"（墙 / 地板），不含底座；y 从地面起算
+     - 窗口矩形：窗框的并集（外沿），shader 从边沿向内做 softness 过渡
+
+     注意不能拿 o.mesh 去算包围盒：合批过的物件没有 mesh（几何在 parts 里），
+     所以统一用"资产包围盒 × item 矩阵"来算世界包围盒。 */
+  const T = d.THREE;
+  const worldBox = (re) => {
+    const out = new T.Box3();
+    const tmp = new T.Box3();
+    const mat = new T.Matrix4();
+    for (const it of items) {
+      if (!re.test(it._source.name)) continue;
+      const a = assets[it.asset];
+      if (!a) continue;
+      mat.fromArray(it.matrix);
+      tmp.set(new T.Vector3(...a.bounds[0]), new T.Vector3(...a.bounds[1]));
+      out.union(tmp.applyMatrix4(mat));
+    }
+    return out;
+  };
+
+  let atmosphere = null;
+  const shellBox = worldBox(/^(墙|地板)/);
+  const frameBox = worldBox(/^窗框/);
+  if (!shellBox.isEmpty()) {
+    const bmin = shellBox.min, bmax = shellBox.max;
+    atmosphere = {
+      fog: {
+        density: 0.012, shaftGain: 0.16, uniform: 0.45,
+        box: [
+          [r(bmin.x), r(Math.max(0, bmin.y)), r(bmin.z)],
+          [r(bmax.x), r(bmax.y), r(bmax.z)],
+        ],
+      },
+    };
+    if (!frameBox.isEmpty()) {
+      atmosphere.fog.aperture = {
+        axis: 'z',
+        at: r((frameBox.min.z + frameBox.max.z) / 2),
+        rect: [r(frameBox.min.x), r(frameBox.max.x), r(frameBox.min.y), r(frameBox.max.y)],
+        softness: 0.25,
+      };
+    }
+  }
+
   return {
     meta: {
       note: '由 tools/export-scene.mjs 从参考场景导出；几何在构建时已烘焙到世界空间，因此 item.matrix 基本为单位矩阵',
@@ -262,6 +309,7 @@ const data = await page.evaluate((precision) => {
     lights: { slots },
     // 参考场景按材质把 envMapIntensity 设为 0.7，这里统一折成环境强度
     env: { preset: 'interior-day', intensity: 0.7, rotation: 0, exposure: 1 },
+    ...(atmosphere ? { atmosphere } : {}),
   };
 }, Number(args.precision ?? 4));
 
