@@ -116,6 +116,120 @@ controls.addEventListener('change', () => {
   renderer.setPipeline({ dofFocus: Math.max(0.5, camera.position.distanceTo(controls.target)) });
 });
 
+/* ── 参数面板：全部从 describe() 生成 ─────────────────────────────
+   页面不写"滑杆表"，库改了参数范围/代价，这里自动跟着变。
+   uniform 用 input 实时提交，regroup 用 change 松手再提交——
+   正好对应 describe() 的 affects 字段。 */
+const desc = renderer.describe();
+const ui = document.getElementById('ui');
+const currentPipeline = renderer.pipeline;
+const state = Object.fromEntries(desc.params
+  .filter(p => p.scope === 'render')
+  .map(p => {
+    const k = p.key.replace(/^pipeline\./, '');
+    const v = currentPipeline[k] ?? p.def;
+    return [p.key, Array.isArray(v) ? [...v] : v];
+  }));
+
+const patchKey = key => key.replace(/^pipeline\./, '');
+const fmt = v => typeof v === 'number' && !Number.isInteger(v) ? v.toFixed(2) : String(v);
+const commit = (key, value) => {
+  state[key] = value;
+  renderer.setPipeline({ [patchKey(key)]: value });
+  const k = patchKey(key);
+  if (k === 'aoStrength') passes.ao = value > 0;
+  if (k === 'bloomOn') passes.bloom = Boolean(value);
+  if (k === 'fogOn') passes.fog = Boolean(value);
+  if (k === 'dofOn') passes.dof = Boolean(value);
+  if (k === 'gradeOn') passes.grade = Boolean(value);
+  refreshRequires();
+};
+
+const entries = [];
+const rowFor = p => {
+  const row = document.createElement('label');
+  row.className = 'row';
+  const name = document.createElement('span');
+  name.textContent = p.label;
+  name.title = p.note || p.key;
+  const box = document.createElement('span');
+  let input;
+
+  if (p.type === 'bool') {
+    input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = Boolean(state[p.key]);
+    input.addEventListener('change', () => commit(p.key, input.checked));
+  } else if (p.type === 'float' || p.type === 'int') {
+    input = document.createElement('input');
+    input.type = 'range';
+    input.min = p.min ?? 0;
+    input.max = p.max ?? 1;
+    input.step = p.step ?? (p.type === 'int' ? 1 : 0.01);
+    input.value = String(state[p.key]);
+    const val = document.createElement('span');
+    val.className = 'val';
+    const show = () => { val.textContent = p.unit ? `${fmt(Number(input.value))}${p.unit}` : fmt(Number(input.value)); };
+    show();
+    input.addEventListener('input', () => { show(); commit(p.key, Number(input.value)); });
+    box.append(input, val);
+  } else if (p.type === 'vec3') {
+    input = document.createElement('span');
+    input.className = 'vec';
+    state[p.key].forEach((v, i) => {
+      const n = document.createElement('input');
+      n.type = 'number';
+      n.step = String(p.step ?? 0.01);
+      n.value = fmt(v);
+      n.addEventListener('input', () => {
+        const next = [...state[p.key]];
+        next[i] = Number(n.value);
+        commit(p.key, next);
+      });
+      input.append(n);
+    });
+  } else {
+    input = document.createElement('input');
+    input.type = 'text';
+    input.value = fmt(state[p.key]);
+    const apply = () => {
+      const raw = input.value.trim();
+      commit(p.key, raw === 'auto' ? 'auto' : Number(raw));
+    };
+    input.addEventListener('input', () => {
+      /* 文本输入每敲一个字都提交会很吵，只在有把握时即时提交 */
+      if (input.value === 'auto' || Number.isFinite(Number(input.value))) apply();
+    });
+  }
+
+  if (input.parentElement !== box) box.append(input);
+  row.append(name, box);
+  entries.push({ p, row, input });
+  return row;
+};
+
+function refreshRequires() {
+  for (const { p, row, input } of entries) {
+    const ok = !p.requires || p.requires.every(k => {
+      const v = state[k];
+      return typeof v === 'boolean' ? v : Number(v) > 0;
+    });
+    input.disabled = !ok;
+    row.classList.toggle('off', !ok);
+  }
+}
+
+if (ui) {
+  const title = document.createElement('h2');
+  title.textContent = `管线参数 · describe v${desc.version}`;
+  ui.append(title);
+  for (const p of desc.params) {
+    if (p.scope !== 'render') continue;
+    ui.append(rowFor(p));
+  }
+  refreshRequires();
+}
+
 const resize = () => {
   const w = canvas.clientWidth, h = canvas.clientHeight;
   camera.aspect = w / Math.max(1, h);
