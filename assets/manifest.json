@@ -1,0 +1,196 @@
+{
+  "version": 1,
+  "note": "素材登记表。放进来一个素材，就把对应条目的 status 改为 ready，并补上 license 与 source。清单里没有的自己加一条。每一项都对应 coverage.md 里的一个待验证能力。",
+  "items": [
+    {
+      "id": "chair-single",
+      "file": "furniture/chair-single.glb",
+      "use": "单槽家具：常规渲染、实例化对照（多件同款不同缩放）",
+      "slots": 1,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": "",
+      "note": "越简单越好，用于对照多槽版本"
+    },
+    {
+      "id": "chair-multi",
+      "file": "furniture/chair-multi.glb",
+      "use": "多材质槽：槽位映射、逐槽换材质、拆组与重写 buffer",
+      "slots": 3,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": "",
+      "note": "★★★ 最急。要求保留 primitive 分组（木/金属/布 三个槽）"
+    },
+    {
+      "id": "cabinet",
+      "file": "furniture/cabinet.glb",
+      "use": "多槽 + 门板节点：验 item.pivot 与刚性开合",
+      "slots": 2,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": "",
+      "note": "如果椅子的门板不好做开合，就用柜子验"
+    },
+    {
+      "id": "sofa",
+      "file": "furniture/sofa.glb",
+      "use": "体积感、软阴影、AO 接触暗部",
+      "slots": 2,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": ""
+    },
+    {
+      "id": "coffee-table",
+      "file": "furniture/coffee-table.glb",
+      "use": "同材质铺在不同尺寸物件上（overlay 绝对尺寸验证）",
+      "slots": 1,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": "",
+      "note": "和地板用同一材质，验块尺寸随物件变化"
+    },
+    {
+      "id": "floor-lamp",
+      "file": "lighting/floor-lamp.glb",
+      "use": "薄壳灯罩：doubleSided + 自发光 + 灯亮灭联动",
+      "slots": 2,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": "",
+      "note": "灯罩必须是薄壳（有内外两面）"
+    },
+    {
+      "id": "pendant",
+      "file": "lighting/pendant.glb",
+      "use": "悬挂灯具：阴影与发光件",
+      "slots": 2,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": ""
+    },
+    {
+      "id": "curtain",
+      "file": "soft/curtain.glb",
+      "use": "双面薄壳 + 骨骼或 morph：动画与双面渲染",
+      "slots": 1,
+      "anim": "morph 或 skin",
+      "status": "missing",
+      "license": "",
+      "source": "",
+      "note": "有动画最好；没有也能验双面与阴影"
+    },
+    {
+      "id": "rug",
+      "file": "soft/rug.glb",
+      "use": "单面片（无厚度）：双面剔除、接触阴影、overlay 纹样",
+      "slots": 1,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": "",
+      "note": "只要一张平面，不要有厚度"
+    },
+    {
+      "id": "painting",
+      "file": "soft/painting.glb",
+      "use": "超薄几何：peter-panning 与法线偏置",
+      "slots": 1,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": ""
+    },
+    {
+      "id": "glass-panel",
+      "file": "glass/panel.glb",
+      "use": "透明排序、不投影、不写深度",
+      "slots": 1,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": "",
+      "note": "单面片即可；材质由库描述符给，不需要模型自带玻璃材质"
+    },
+    {
+      "id": "person",
+      "file": "characters/person.glb",
+      "use": "骨骼通道：收养子树、frustumCulled=false、AnimationMixer 共存",
+      "slots": 2,
+      "anim": "walk",
+      "status": "missing",
+      "license": "",
+      "source": "",
+      "note": "★★★ 必须带一段走路循环动画"
+    },
+    {
+      "id": "pet",
+      "file": "characters/pet.glb",
+      "use": "第二件骨骼件：验多件骨骼共存与阴影",
+      "slots": 1,
+      "anim": "idle",
+      "status": "missing",
+      "license": "",
+      "source": "",
+      "note": "可选，人物已覆盖通道"
+    },
+    {
+      "id": "tex-wood-floor",
+      "file": "textures/wood-floor-2k.jpg",
+      "use": "木地板 baseColor",
+      "slots": null,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": ""
+    },
+    {
+      "id": "tex-wood-grain",
+      "file": "textures/wood-grain-2k.jpg",
+      "use": "木器高光与纹理；tint 染色验证",
+      "slots": null,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": ""
+    },
+    {
+      "id": "tex-marble",
+      "file": "textures/marble-2k.jpg",
+      "use": "石材：粗糙度与清漆",
+      "slots": null,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": ""
+    },
+    {
+      "id": "tex-fabric",
+      "file": "textures/fabric-2k.jpg",
+      "use": "织物：sheen 与颗粒凹凸",
+      "slots": null,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": ""
+    },
+    {
+      "id": "tex-metal",
+      "file": "textures/metal-brushed-2k.jpg",
+      "use": "金属拉丝：各向异性观感",
+      "slots": null,
+      "anim": null,
+      "status": "missing",
+      "license": "",
+      "source": ""
+    }
+  ]
+}
