@@ -185,6 +185,26 @@ const ir = {
 
 /* ── 渲染 ─────────────────────────────────────────── */
 
+/* 拾取代理：库不做 pick，调用者自己拿 IR 的 bounds + matrix 建隐形盒。
+   拖的是代理，最终只把新矩阵写回库，不把代理加进库场景。 */
+const pickables = [];
+for (const p of ir.items) {
+  const a = assets[p.asset];
+  const b = a?.bounds;
+  if (!b) continue;
+  const w = Math.max(0.01, b[1][0] - b[0][0]);
+  const h = Math.max(0.01, b[1][1] - b[0][1]);
+  const d = Math.max(0.01, b[1][2] - b[0][2]);
+  const g = new THREE.BoxGeometry(w, h, d);
+  g.translate((b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2, (b[0][2] + b[1][2]) / 2);
+  const proxy = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+  proxy.name = p.id;
+  proxy.matrixAutoUpdate = false;
+  proxy.matrix.fromArray(p.matrix);
+  proxy.updateMatrixWorld(true);
+  pickables.push(proxy);
+}
+
 const renderer = new HomeRenderer(canvas);
 const warnings = renderer.setScene(ir);
 const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 200);
@@ -211,6 +231,57 @@ const resize = () => {
 resize();
 addEventListener('resize', resize);
 
+/* ── 物件拖动：调用者拾取，库只收矩阵 ───────────────────────────── */
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+let drag = null;
+
+const setRay = (e) => {
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+};
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  setRay(e);
+  const hit = raycaster.intersectObjects(pickables, false)[0];
+  if (!hit) return;
+  const proxy = hit.object;
+  const startMatrix = proxy.matrix.clone();
+  const y = new THREE.Vector3().setFromMatrixPosition(startMatrix).y;
+  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -y);
+  const startPoint = new THREE.Vector3();
+  if (!raycaster.ray.intersectPlane(plane, startPoint)) return;
+
+  drag = { id: proxy.name, proxy, startMatrix, startPoint, plane };
+  renderer.beginInteractive();
+  controls.enabled = false;
+  canvas.setPointerCapture(e.pointerId);
+}, true);
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  setRay(e);
+  const hit = new THREE.Vector3();
+  if (!raycaster.ray.intersectPlane(drag.plane, hit)) return;
+  const delta = hit.sub(drag.startPoint);
+  const m = new THREE.Matrix4().makeTranslation(delta.x, 0, delta.z).multiply(drag.startMatrix);
+  drag.proxy.matrix.copy(m);
+  drag.proxy.matrixWorldNeedsUpdate = true;
+  renderer.setTransforms([{ id: drag.id, matrix: m.toArray() }]);
+}, true);
+
+const endDrag = (e) => {
+  if (!drag) return;
+  renderer.endInteractive();
+  controls.enabled = true;
+  if (e?.pointerId != null && canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+  drag = null;
+};
+canvas.addEventListener('pointerup', endDrag, true);
+canvas.addEventListener('pointercancel', endDrag, true);
+
 let frames = 0;
 const clock = new THREE.Clock();
 const loop = () => {
@@ -219,7 +290,8 @@ const loop = () => {
   if (++frames % 20 === 0) {
     const s = renderer.stats;
     hud.textContent = `客厅 + 书房 · meshes ${s.meshes} · 材质 ${s.materials} · 灯 ${s.lights} · draw ${s.drawCalls}\n`
-      + `三角 ${s.triangles} · 告警 ${warnings.length}`;
+      + `三角 ${s.triangles} · 重建 ${s.rebuilds} · 告警 ${warnings.length}`
+      + (drag ? ' · 拖动中' : '');
   }
   requestAnimationFrame(loop);
 };
@@ -233,5 +305,6 @@ window.__dbg = {
   objects: ir.items,
   warnings,
   stats: () => renderer.stats,
+  drag: () => Boolean(drag),
   renderer: null,
 };
