@@ -1,7 +1,7 @@
 {
   "version": 2,
   "note": "自动生成：node tools/inspect-assets.mjs --manifest。手填的 use / license / source / status 会按文件路径保留。",
-  "generatedAt": "2026-11-26T07:12:57.901Z",
+  "generatedAt": "2026-11-26T07:17:12.556Z",
   "items": [
     {
       "id": "haier-refrigerator",
@@ -718,8 +718,6 @@
     }
   ],
   "gaps": [
-    "玻璃隔断（透明排序、不投影）",
-    "独立贴图（材质叠加层需要真实贴图才看得出效果）",
-    "morph 变形（窗帘布褶一类）"
+    "morph 变形（窗帘布褶一类）—— 可选，不阻塞"
   ]
 }
