@@ -1,196 +1,726 @@
 {
-  "version": 1,
-  "note": "素材登记表。放进来一个素材，就把对应条目的 status 改为 ready，并补上 license 与 source。清单里没有的自己加一条。每一项都对应 coverage.md 里的一个待验证能力。",
+  "version": 2,
+  "note": "自动生成：node tools/inspect-assets.mjs --manifest。手填的 use / license / source / status 会按文件路径保留。",
+  "generatedAt": "2026-11-26T07:09:34.695Z",
   "items": [
     {
-      "id": "chair-single",
-      "file": "furniture/chair-single.glb",
-      "use": "单槽家具：常规渲染、实例化对照（多件同款不同缩放）",
-      "slots": 1,
-      "anim": null,
-      "status": "missing",
+      "id": "haier-refrigerator",
+      "file": "device/haier_refrigerator.glb",
+      "use": "",
       "license": "",
       "source": "",
-      "note": "越简单越好，用于对照多槽版本"
+      "status": "unvetted",
+      "mb": 5.5,
+      "tris": 94575,
+      "prims": 1,
+      "materials": 1,
+      "dims": [
+        0.833,
+        1.804,
+        0.918
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "面数偏高（95k）"
+      ]
     },
     {
-      "id": "chair-multi",
-      "file": "furniture/chair-multi.glb",
-      "use": "多材质槽：槽位映射、逐槽换材质、拆组与重写 buffer",
-      "slots": 3,
-      "anim": null,
-      "status": "missing",
+      "id": "television",
+      "file": "device/television.glb",
+      "use": "",
       "license": "",
       "source": "",
-      "note": "★★★ 最急。要求保留 primitive 分组（木/金属/布 三个槽）"
+      "status": "unvetted",
+      "mb": 5,
+      "tris": 40265,
+      "prims": 43,
+      "materials": 2,
+      "dims": [
+        2,
+        1.249,
+        0.442
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "槽位极多（43），draw call 压力样本"
+      ]
     },
     {
-      "id": "cabinet",
-      "file": "furniture/cabinet.glb",
-      "use": "多槽 + 门板节点：验 item.pivot 与刚性开合",
-      "slots": 2,
-      "anim": null,
-      "status": "missing",
+      "id": "chair",
+      "file": "furniture/chair.glb",
+      "use": "",
       "license": "",
       "source": "",
-      "note": "如果椅子的门板不好做开合，就用柜子验"
+      "status": "unvetted",
+      "mb": 2.9,
+      "tris": 6612,
+      "prims": 1,
+      "materials": 1,
+      "dims": [
+        0.523,
+        0.467,
+        0.758
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": []
     },
     {
-      "id": "sofa",
-      "file": "furniture/sofa.glb",
-      "use": "体积感、软阴影、AO 接触暗部",
-      "slots": 2,
-      "anim": null,
-      "status": "missing",
-      "license": "",
-      "source": ""
-    },
-    {
-      "id": "coffee-table",
-      "file": "furniture/coffee-table.glb",
-      "use": "同材质铺在不同尺寸物件上（overlay 绝对尺寸验证）",
-      "slots": 1,
-      "anim": null,
-      "status": "missing",
+      "id": "flick-accent-chair-yolk-yellow",
+      "file": "furniture/flick_accent_chair_yolk_yellow.glb",
+      "use": "",
       "license": "",
       "source": "",
-      "note": "和地板用同一材质，验块尺寸随物件变化"
+      "status": "unvetted",
+      "mb": 2.5,
+      "tris": 40528,
+      "prims": 3,
+      "materials": 3,
+      "dims": [
+        334.058,
+        334.058,
+        69.239
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 334.1，单位可能不是米",
+        "长宽完全相等且极大，疑似含统一尺寸的辅助物体"
+      ]
+    },
+    {
+      "id": "flippa-functional-coffee-table-w-storagewalnut",
+      "file": "furniture/flippa_functional_coffee_table_w._storagewalnut.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 1.5,
+      "tris": 6950,
+      "prims": 3,
+      "materials": 3,
+      "dims": [
+        334.058,
+        334.058,
+        120
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 334.1，单位可能不是米",
+        "长宽完全相等且极大，疑似含统一尺寸的辅助物体"
+      ]
+    },
+    {
+      "id": "glass-waiting-room-table",
+      "file": "furniture/glass_waiting_room_table.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 0.5,
+      "tris": 2536,
+      "prims": 5,
+      "materials": 5,
+      "dims": [
+        1.529,
+        2.343,
+        2.21
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": []
+    },
+    {
+      "id": "jenson-extending-dining-table-dark-stain-oak",
+      "file": "furniture/jenson_extending_dining_table_dark_stain_oak.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 1.5,
+      "tris": 2886,
+      "prims": 2,
+      "materials": 2,
+      "dims": [
+        334.058,
+        334.058,
+        214.303
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 334.1，单位可能不是米",
+        "长宽完全相等且极大，疑似含统一尺寸的辅助物体"
+      ]
+    },
+    {
+      "id": "modern-sofa",
+      "file": "furniture/modern__sofa.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 10.4,
+      "tris": 33770,
+      "prims": 6,
+      "materials": 6,
+      "dims": [
+        2,
+        0.602,
+        0.784
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "贴图偏大（9.2MB）"
+      ]
+    },
+    {
+      "id": "nyla-coffee-table-grey-and-copper",
+      "file": "furniture/nyla_coffee_table_grey_and_copper.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 0.5,
+      "tris": 8802,
+      "prims": 4,
+      "materials": 4,
+      "dims": [
+        334.058,
+        334.058,
+        43.498
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 334.1，单位可能不是米",
+        "长宽完全相等且极大，疑似含统一尺寸的辅助物体"
+      ]
+    },
+    {
+      "id": "office-chair",
+      "file": "furniture/office_chair.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 3.5,
+      "tris": 28768,
+      "prims": 1,
+      "materials": 1,
+      "dims": [
+        1.278,
+        2,
+        1.36
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": []
+    },
+    {
+      "id": "scott-3-seater-sofa-burnt-orange-cotton-velvet",
+      "file": "furniture/scott_3_seater_sofa_burnt_orange_cotton_velvet.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 5.5,
+      "tris": 148266,
+      "prims": 4,
+      "materials": 3,
+      "dims": [
+        334.058,
+        334.058,
+        116.175
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 334.1，单位可能不是米",
+        "长宽完全相等且极大，疑似含统一尺寸的辅助物体",
+        "面数偏高（148k）"
+      ]
+    },
+    {
+      "id": "wardrobe",
+      "file": "furniture/wardrobe.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 1.4,
+      "tris": 534,
+      "prims": 1,
+      "materials": 1,
+      "dims": [
+        180,
+        242,
+        61.002
+      ],
+      "anims": [
+        "Take 001"
+      ],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 242.0，单位可能不是米",
+        "含动画：Take 001"
+      ]
+    },
+    {
+      "id": "workspace",
+      "file": "furniture/workspace.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 1.5,
+      "tris": 18578,
+      "prims": 107,
+      "materials": 66,
+      "dims": [
+        267.119,
+        47.521,
+        19.866
+      ],
+      "anims": [
+        "Take 001"
+      ],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 267.1，单位可能不是米",
+        "槽位极多（107），draw call 压力样本",
+        "含动画：Take 001"
+      ]
+    },
+    {
+      "id": "601050-murano-lightstar-ceiling-lamp",
+      "file": "lighting/601050_murano_lightstar_ceiling_lamp.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 0.8,
+      "tris": 27042,
+      "prims": 23,
+      "materials": 5,
+      "dims": [
+        567.649,
+        321.865,
+        572.723
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 572.7，单位可能不是米",
+        "槽位极多（23），draw call 压力样本"
+      ]
+    },
+    {
+      "id": "749071-and-749073-breve-lightstar-ceiling-lamp",
+      "file": "lighting/749071_and_749073_breve_lightstar_ceiling_lamp.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 0.9,
+      "tris": 4320,
+      "prims": 2,
+      "materials": 2,
+      "dims": [
+        541.725,
+        519.564,
+        89.382
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 541.7，单位可能不是米"
+      ]
+    },
+    {
+      "id": "a-floor-lamp",
+      "file": "lighting/a_floor_lamp.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 0.8,
+      "tris": 13822,
+      "prims": 4,
+      "materials": 4,
+      "dims": [
+        2.679,
+        6.598,
+        8.384
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": []
+    },
+    {
+      "id": "argon-4704-wall-lamp",
+      "file": "lighting/argon_4704_wall_lamp.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 0.1,
+      "tris": 4238,
+      "prims": 3,
+      "materials": 3,
+      "dims": [
+        0.145,
+        0.222,
+        0.225
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": []
+    },
+    {
+      "id": "ceiling-fan-free",
+      "file": "lighting/ceiling_fan_free.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 2,
+      "tris": 1406,
+      "prims": 2,
+      "materials": 2,
+      "dims": [
+        4.051,
+        4.424,
+        2.272
+      ],
+      "anims": [
+        "3|PlaneAction"
+      ],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "含动画：3|PlaneAction"
+      ]
+    },
+    {
+      "id": "ceiling-light",
+      "file": "lighting/ceiling_light.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 0.8,
+      "tris": 1404,
+      "prims": 1,
+      "materials": 1,
+      "dims": [
+        2,
+        0.29,
+        2
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": []
     },
     {
       "id": "floor-lamp",
-      "file": "lighting/floor-lamp.glb",
-      "use": "薄壳灯罩：doubleSided + 自发光 + 灯亮灭联动",
-      "slots": 2,
-      "anim": null,
-      "status": "missing",
+      "file": "lighting/floor_lamp.glb",
+      "use": "",
       "license": "",
       "source": "",
-      "note": "灯罩必须是薄壳（有内外两面）"
+      "status": "unvetted",
+      "mb": 4.1,
+      "tris": 71270,
+      "prims": 6,
+      "materials": 1,
+      "dims": [
+        1.048,
+        2,
+        0.677
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "面数偏高（71k）"
+      ]
     },
     {
-      "id": "pendant",
-      "file": "lighting/pendant.glb",
-      "use": "悬挂灯具：阴影与发光件",
-      "slots": 2,
-      "anim": null,
-      "status": "missing",
-      "license": "",
-      "source": ""
-    },
-    {
-      "id": "curtain",
-      "file": "soft/curtain.glb",
-      "use": "双面薄壳 + 骨骼或 morph：动画与双面渲染",
-      "slots": 1,
-      "anim": "morph 或 skin",
-      "status": "missing",
+      "id": "ikea-lamp-model-skurup",
+      "file": "lighting/ikea_lamp_model_skurup.glb",
+      "use": "",
       "license": "",
       "source": "",
-      "note": "有动画最好；没有也能验双面与阴影"
+      "status": "unvetted",
+      "mb": 4.3,
+      "tris": 88308,
+      "prims": 29,
+      "materials": 11,
+      "dims": [
+        0.556,
+        1.043,
+        1.928
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "槽位极多（29），draw call 压力样本",
+        "面数偏高（88k）"
+      ]
+    },
+    {
+      "id": "taale-pendant-light-brass",
+      "file": "lighting/taale_pendant_light_brass.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 0.5,
+      "tris": 5848,
+      "prims": 6,
+      "materials": 6,
+      "dims": [
+        334.058,
+        334.058,
+        129.661
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 334.1，单位可能不是米",
+        "长宽完全相等且极大，疑似含统一尺寸的辅助物体"
+      ]
+    },
+    {
+      "id": "table-lamp-01",
+      "file": "lighting/table_lamp_01.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 0.8,
+      "tris": 2555,
+      "prims": 1,
+      "materials": 1,
+      "dims": [
+        27.452,
+        27.452,
+        46.687
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 46.7，单位可能不是米",
+        "长宽完全相等且极大，疑似含统一尺寸的辅助物体"
+      ]
+    },
+    {
+      "id": "banana-plant-with-pot",
+      "file": "plant/banana_plant_with_pot.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 2.3,
+      "tris": 25688,
+      "prims": 5,
+      "materials": 5,
+      "dims": [
+        26.156,
+        35.51,
+        40.506
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 40.5，单位可能不是米"
+      ]
+    },
+    {
+      "id": "free-livistona-chinensis-fan-palm",
+      "file": "plant/free__livistona_chinensis_-_fan_palm.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 6.2,
+      "tris": 61856,
+      "prims": 2,
+      "materials": 2,
+      "dims": [
+        1.601,
+        1.455,
+        1.529
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "面数偏高（62k）"
+      ]
+    },
+    {
+      "id": "zz-plant-in-ceramic-pot-crafted-by-jerovdl",
+      "file": "plant/zz_plant_in_ceramic_pot__crafted_by_jerovdl.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 0.6,
+      "tris": 10584,
+      "prims": 4,
+      "materials": 4,
+      "dims": [
+        0.206,
+        0.312,
+        0.163
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": []
+    },
+    {
+      "id": "henrik-wool-rug-160x230cm-mustard-and-grey",
+      "file": "soft/henrik_wool_rug_160x230cm_mustard_and_grey.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 3.4,
+      "tris": 1794,
+      "prims": 2,
+      "materials": 2,
+      "dims": [
+        445.028,
+        445.028,
+        2.899
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 445.0，单位可能不是米",
+        "长宽完全相等且极大，疑似含统一尺寸的辅助物体"
+      ]
+    },
+    {
+      "id": "light-grey-rug",
+      "file": "soft/light_grey_rug.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 2.7,
+      "tris": 240,
+      "prims": 1,
+      "materials": 1,
+      "dims": [
+        1,
+        0.854,
+        1
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": []
+    },
+    {
+      "id": "modern-painting",
+      "file": "soft/modern_painting.glb",
+      "use": "",
+      "license": "",
+      "source": "",
+      "status": "unvetted",
+      "mb": 0.3,
+      "tris": 324,
+      "prims": 1,
+      "materials": 1,
+      "dims": [
+        0.65,
+        25.338,
+        31.178
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": [
+        "包围盒最大边 31.2，单位可能不是米"
+      ]
     },
     {
       "id": "rug",
       "file": "soft/rug.glb",
       "use": "单面片（无厚度）：双面剔除、接触阴影、overlay 纹样",
-      "slots": 1,
-      "anim": null,
-      "status": "missing",
       "license": "",
       "source": "",
-      "note": "只要一张平面，不要有厚度"
+      "status": "unvetted",
+      "mb": 2.4,
+      "tris": 5808,
+      "prims": 2,
+      "materials": 2,
+      "dims": [
+        4.065,
+        6.643,
+        0.092
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": []
     },
     {
-      "id": "painting",
-      "file": "soft/painting.glb",
-      "use": "超薄几何：peter-panning 与法线偏置",
-      "slots": 1,
-      "anim": null,
-      "status": "missing",
-      "license": "",
-      "source": ""
-    },
-    {
-      "id": "glass-panel",
-      "file": "glass/panel.glb",
-      "use": "透明排序、不投影、不写深度",
-      "slots": 1,
-      "anim": null,
-      "status": "missing",
-      "license": "",
-      "source": "",
-      "note": "单面片即可；材质由库描述符给，不需要模型自带玻璃材质"
-    },
-    {
-      "id": "person",
-      "file": "characters/person.glb",
-      "use": "骨骼通道：收养子树、frustumCulled=false、AnimationMixer 共存",
-      "slots": 2,
-      "anim": "walk",
-      "status": "missing",
+      "id": "wall-decor-lowpoly-art-wall-paintings",
+      "file": "soft/wall_decor_-_lowpoly_art_-_wall_paintings.glb",
+      "use": "",
       "license": "",
       "source": "",
-      "note": "★★★ 必须带一段走路循环动画"
-    },
-    {
-      "id": "pet",
-      "file": "characters/pet.glb",
-      "use": "第二件骨骼件：验多件骨骼共存与阴影",
-      "slots": 1,
-      "anim": "idle",
-      "status": "missing",
-      "license": "",
-      "source": "",
-      "note": "可选，人物已覆盖通道"
-    },
-    {
-      "id": "tex-wood-floor",
-      "file": "textures/wood-floor-2k.jpg",
-      "use": "木地板 baseColor",
-      "slots": null,
-      "anim": null,
-      "status": "missing",
-      "license": "",
-      "source": ""
-    },
-    {
-      "id": "tex-wood-grain",
-      "file": "textures/wood-grain-2k.jpg",
-      "use": "木器高光与纹理；tint 染色验证",
-      "slots": null,
-      "anim": null,
-      "status": "missing",
-      "license": "",
-      "source": ""
-    },
-    {
-      "id": "tex-marble",
-      "file": "textures/marble-2k.jpg",
-      "use": "石材：粗糙度与清漆",
-      "slots": null,
-      "anim": null,
-      "status": "missing",
-      "license": "",
-      "source": ""
-    },
-    {
-      "id": "tex-fabric",
-      "file": "textures/fabric-2k.jpg",
-      "use": "织物：sheen 与颗粒凹凸",
-      "slots": null,
-      "anim": null,
-      "status": "missing",
-      "license": "",
-      "source": ""
-    },
-    {
-      "id": "tex-metal",
-      "file": "textures/metal-brushed-2k.jpg",
-      "use": "金属拉丝：各向异性观感",
-      "slots": null,
-      "anim": null,
-      "status": "missing",
-      "license": "",
-      "source": ""
+      "status": "unvetted",
+      "mb": 0.4,
+      "tris": 144,
+      "prims": 8,
+      "materials": 5,
+      "dims": [
+        1.819,
+        2,
+        0.156
+      ],
+      "anims": [],
+      "skins": 0,
+      "morph": false,
+      "flags": []
     }
+  ],
+  "gaps": [
+    "骨骼角色（人物 / 宠物）—— 非实例化通道目前没有任何样本",
+    "玻璃隔断（透明排序、不投影）",
+    "独立贴图（材质叠加层需要真实贴图才看得出效果）",
+    "morph 变形（窗帘布褶一类）"
   ]
 }

@@ -12,6 +12,24 @@ dist/
 baseline/**/*.png
 baseline/*.png
 
+# 素材：体积大，按需提交。按扩展名忽略，目录结构（.gitkeep）与文档照常入库。
+# 需要提交某个素材时：git add -f assets/xxx/yyy.glb
+assets/**/*.glb
+assets/**/*.gltf
+assets/**/*.bin
+assets/**/*.fbx
+assets/**/*.obj
+assets/**/*.hdr
+assets/**/*.exr
+assets/**/*.ktx2
+assets/**/*.jpg
+assets/**/*.jpeg
+assets/**/*.png
+assets/**/*.webp
+assets/**/*.tga
+assets/**/*.psd
+assets/**/*.zip
+
 # 本地环境
 .env
 .env.*

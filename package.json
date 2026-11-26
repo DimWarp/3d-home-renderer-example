@@ -6,6 +6,7 @@
   "description": "3D Home Renderer 的示例工程兼测试装置：可视化载体、像素基线、集成示范",
   "license": "SEE LICENSE IN LICENSE",
   "scripts": {
+    "assets:scan": "node tools/inspect-assets.mjs --manifest",
     "scene:hash": "node tools/freeze-scene.mjs",
     "scene:check": "node tools/freeze-scene.mjs --check",
     "baseline:legacy": "node tools/capture.mjs --url legacy/scene.html --views baseline/views.json --outdir baseline/legacy",
