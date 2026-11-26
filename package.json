@@ -14,6 +14,7 @@
     "verify:legacy": "node tools/verify.mjs --url legacy/scene.html --vs legacy --strict",
     "verify:vs-legacy": "node tools/verify.mjs --url pages/interior.html --vs legacy --max-mean 0.02",
     "shot": "node tools/capture.mjs",
+    "shot:showroom": "node tools/capture.mjs --url pages/showroom.html --views scenes/showroom-views.json --outdir .cache/showroom",
     "diff": "node tools/compare.mjs",
     "dev": "vite",
     "preview": "vite preview"

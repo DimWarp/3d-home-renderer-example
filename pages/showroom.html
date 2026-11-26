@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>showroom · 3D Home Renderer</title>
+<link rel="icon" href="data:,">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0a0c11;color:#e8ecf4;
+    font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif}
+  canvas{display:block;width:100%;height:100%}
+  #hud{position:fixed;left:14px;bottom:12px;font-size:12px;line-height:1.7;color:#8f9bad;
+    pointer-events:none;white-space:pre}
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="hud">加载场景…</div>
+<script type="module" src="./showroom.js"></script>
+</body>
+</html>

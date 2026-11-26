@@ -1,0 +1,933 @@
+{
+  "version": 1,
+  "note": "自建双房间示例。几何房间由本页生成，家具按需加载 assets/ 下的 GLB（素材不入库）。坐标是米，Y-up。",
+  "env": {
+    "preset": "interior-day",
+    "intensity": 1,
+    "background": "#090b10"
+  },
+  "materials": {
+    "floor-oak": {
+      "base": "oak",
+      "surface": {
+        "size": [
+          1.6,
+          0.4
+        ],
+        "colors": [
+          "#c99a62",
+          "#93612e",
+          "#6a431f"
+        ],
+        "params": [
+          14,
+          0.9,
+          0.12,
+          0.46
+        ],
+        "seed": 16
+      },
+      "pattern": {
+        "kind": "plank",
+        "cell": [
+          1.9,
+          0.4
+        ],
+        "offset": 0,
+        "jitter": 1,
+        "seam": 0.0055,
+        "depth": 0.58,
+        "tint": 0.17,
+        "color": "#2a1a0e"
+      },
+      "bump": {
+        "scale": 30,
+        "amount": 0.16,
+        "aspect": [
+          0.2,
+          1,
+          1
+        ]
+      },
+      "pbr": {
+        "color": "#ffffff",
+        "roughness": 1
+      }
+    },
+    "wall-plaster": {
+      "base": "plaster",
+      "surface": {
+        "size": [
+          2.6,
+          2.6
+        ],
+        "colors": [
+          "#ded4c4",
+          "#c9bda9",
+          "#eee5d7"
+        ],
+        "params": [
+          0.35,
+          1,
+          0.3,
+          0.94
+        ],
+        "seed": 7
+      },
+      "bump": {
+        "scale": 22,
+        "amount": 0.13
+      },
+      "pbr": {
+        "color": "#ffffff",
+        "roughness": 1,
+        "doubleSided": true
+      }
+    },
+    "sofa-boucle": {
+      "base": "boucle",
+      "surface": {
+        "size": [
+          0.2,
+          0.2
+        ],
+        "colors": [
+          "#ddd6c8",
+          "#a99e8c",
+          "#f2ece0"
+        ],
+        "params": [
+          34,
+          1,
+          0.95,
+          1
+        ],
+        "seed": 146
+      },
+      "pbr": {
+        "color": "#ffffff",
+        "roughness": 1
+      }
+    },
+    "rug-pile": {
+      "base": "rug",
+      "surface": {
+        "size": [
+          1,
+          1
+        ],
+        "colors": [
+          "#a99b82",
+          "#82735c",
+          "#d0c2a8"
+        ],
+        "params": [
+          96,
+          14,
+          460,
+          0.97
+        ],
+        "seed": 276
+      },
+      "bump": {
+        "scale": 85,
+        "amount": 0.12
+      },
+      "pbr": {
+        "color": "#ffffff",
+        "roughness": 1
+      }
+    },
+    "desk-oak": {
+      "base": "oak",
+      "surface": {
+        "size": [
+          1.2,
+          0.35
+        ],
+        "colors": [
+          "#9c7047",
+          "#5e3c20",
+          "#3b2412"
+        ],
+        "params": [
+          12,
+          0.7,
+          0.1,
+          0.5
+        ],
+        "seed": 31
+      },
+      "bump": {
+        "scale": 28,
+        "amount": 0.13,
+        "aspect": [
+          0.2,
+          1,
+          1
+        ]
+      },
+      "pbr": {
+        "color": "#ffffff",
+        "roughness": 1
+      }
+    },
+    "metal-dark": {
+      "pbr": {
+        "color": "#353b45",
+        "roughness": 0.42,
+        "metalness": 0.55
+      }
+    },
+    "ceramic": {
+      "pbr": {
+        "color": "#d9d1c4",
+        "roughness": 0.78
+      }
+    },
+    "leaf": {
+      "pbr": {
+        "color": "#4d6b3c",
+        "roughness": 0.85
+      }
+    },
+    "art-warm": {
+      "pbr": {
+        "color": "#b06a44",
+        "roughness": 0.9,
+        "doubleSided": true
+      }
+    },
+    "window-glow": {
+      "pbr": {
+        "color": "#cfe2f2",
+        "roughness": 1,
+        "emissive": {
+          "color": "#c9e0f5",
+          "intensity": 1.6
+        },
+        "doubleSided": true
+      }
+    },
+    "ceiling": {
+      "pbr": {
+        "color": "#e8e5df",
+        "roughness": 0.95,
+        "doubleSided": true
+      }
+    }
+  },
+  "shapes": {
+    "floor": {
+      "type": "plane",
+      "w": 12,
+      "h": 8,
+      "uvMeters": [
+        12,
+        8
+      ]
+    },
+    "wall-back": {
+      "type": "plane",
+      "w": 12,
+      "h": 3,
+      "uvMeters": [
+        6,
+        3
+      ]
+    },
+    "wall-side": {
+      "type": "plane",
+      "w": 8,
+      "h": 3,
+      "uvMeters": [
+        4,
+        3
+      ]
+    },
+    "wall-part-a": {
+      "type": "plane",
+      "w": 4.5,
+      "h": 3,
+      "uvMeters": [
+        2.25,
+        3
+      ]
+    },
+    "wall-part-b": {
+      "type": "plane",
+      "w": 1.8,
+      "h": 3,
+      "uvMeters": [
+        0.9,
+        3
+      ]
+    },
+    "lintel": {
+      "type": "plane",
+      "w": 1.7,
+      "h": 0.8,
+      "uvMeters": [
+        0.85,
+        0.8
+      ]
+    },
+    "window": {
+      "type": "plane",
+      "w": 2.4,
+      "h": 1.4,
+      "uvMeters": [
+        2.4,
+        1.4
+      ]
+    },
+    "art": {
+      "type": "plane",
+      "w": 1.2,
+      "h": 0.8,
+      "uvMeters": [
+        1.2,
+        0.8
+      ]
+    },
+    "unit-box": {
+      "type": "box",
+      "w": 1,
+      "h": 1,
+      "d": 1,
+      "uvMeters": [
+        1,
+        1
+      ]
+    }
+  },
+  "glb": {
+    "sofa": {
+      "file": "furniture/modern__sofa.glb",
+      "up": "y",
+      "uvMeters": [
+        2,
+        0.8
+      ],
+      "center": "xz-floor-y"
+    },
+    "chair": {
+      "file": "furniture/chair.glb",
+      "up": "y",
+      "uvMeters": [
+        0.52,
+        0.76
+      ],
+      "center": "xz-floor-y"
+    },
+    "rug": {
+      "file": "soft/rug.glb",
+      "up": "y",
+      "uvMeters": [
+        2.03,
+        3.32
+      ],
+      "center": "xz-floor-y"
+    },
+    "plant": {
+      "file": "plant/zz_plant_in_ceramic_pot__crafted_by_jerovdl.glb",
+      "up": "y",
+      "uvMeters": [
+        0.21,
+        0.31
+      ],
+      "center": "xz-floor-y"
+    }
+  },
+  "items": [
+    {
+      "id": "floor",
+      "asset": "floor",
+      "pos": [
+        0,
+        0,
+        0
+      ],
+      "rot": [
+        -90,
+        0,
+        0
+      ],
+      "materials": [
+        "floor-oak"
+      ]
+    },
+    {
+      "id": "wall-back",
+      "asset": "wall-back",
+      "pos": [
+        0,
+        1.5,
+        -4
+      ],
+      "materials": [
+        "wall-plaster"
+      ]
+    },
+    {
+      "id": "wall-left",
+      "asset": "wall-side",
+      "pos": [
+        -6,
+        1.5,
+        0
+      ],
+      "rot": [
+        0,
+        90,
+        0
+      ],
+      "materials": [
+        "wall-plaster"
+      ]
+    },
+    {
+      "id": "wall-right",
+      "asset": "wall-side",
+      "pos": [
+        6,
+        1.5,
+        0
+      ],
+      "rot": [
+        0,
+        -90,
+        0
+      ],
+      "materials": [
+        "wall-plaster"
+      ]
+    },
+    {
+      "id": "partition-a",
+      "asset": "wall-part-a",
+      "pos": [
+        0.6,
+        1.5,
+        -1.75
+      ],
+      "rot": [
+        0,
+        -90,
+        0
+      ],
+      "materials": [
+        "wall-plaster"
+      ]
+    },
+    {
+      "id": "partition-b",
+      "asset": "wall-part-b",
+      "pos": [
+        0.6,
+        1.5,
+        3.1
+      ],
+      "rot": [
+        0,
+        -90,
+        0
+      ],
+      "materials": [
+        "wall-plaster"
+      ]
+    },
+    {
+      "id": "lintel",
+      "asset": "lintel",
+      "pos": [
+        0.6,
+        2.6,
+        1.35
+      ],
+      "rot": [
+        0,
+        -90,
+        0
+      ],
+      "materials": [
+        "wall-plaster"
+      ]
+    },
+    {
+      "id": "window-glow",
+      "asset": "window",
+      "pos": [
+        -3.2,
+        1.8,
+        -3.97
+      ],
+      "materials": [
+        "window-glow"
+      ]
+    },
+    {
+      "id": "win-frame-l",
+      "asset": "unit-box",
+      "pos": [
+        -4.45,
+        1.8,
+        -3.93
+      ],
+      "scale": [
+        0.06,
+        1.52,
+        0.06
+      ],
+      "materials": [
+        "metal-dark"
+      ]
+    },
+    {
+      "id": "win-frame-r",
+      "asset": "unit-box",
+      "pos": [
+        -1.95,
+        1.8,
+        -3.93
+      ],
+      "scale": [
+        0.06,
+        1.52,
+        0.06
+      ],
+      "materials": [
+        "metal-dark"
+      ]
+    },
+    {
+      "id": "win-frame-t",
+      "asset": "unit-box",
+      "pos": [
+        -3.2,
+        2.54,
+        -3.93
+      ],
+      "scale": [
+        2.56,
+        0.06,
+        0.06
+      ],
+      "materials": [
+        "metal-dark"
+      ]
+    },
+    {
+      "id": "win-frame-b",
+      "asset": "unit-box",
+      "pos": [
+        -3.2,
+        1.06,
+        -3.93
+      ],
+      "scale": [
+        2.56,
+        0.06,
+        0.06
+      ],
+      "materials": [
+        "metal-dark"
+      ]
+    },
+    {
+      "id": "win-mullion",
+      "asset": "unit-box",
+      "pos": [
+        -3.2,
+        1.8,
+        -3.93
+      ],
+      "scale": [
+        0.04,
+        1.44,
+        0.06
+      ],
+      "materials": [
+        "metal-dark"
+      ]
+    },
+    {
+      "id": "sofa",
+      "asset": "sofa",
+      "pos": [
+        -3.3,
+        0,
+        -1.6
+      ],
+      "rot": [
+        0,
+        0,
+        0
+      ],
+      "slots": 6,
+      "materials": [
+        "sofa-boucle"
+      ]
+    },
+    {
+      "id": "rug",
+      "asset": "rug",
+      "pos": [
+        -2.6,
+        0.01,
+        0.7
+      ],
+      "rot": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        0.45,
+        0.45,
+        0.45
+      ],
+      "slots": 2,
+      "materials": [
+        "rug-pile"
+      ]
+    },
+    {
+      "id": "chair-living",
+      "asset": "chair",
+      "pos": [
+        -0.2,
+        0,
+        1.0
+      ],
+      "rot": [
+        0,
+        -35,
+        0
+      ],
+      "slots": 1,
+      "materials": [
+        "sofa-boucle"
+      ]
+    },
+    {
+      "id": "coffee-top",
+      "asset": "unit-box",
+      "pos": [
+        -2.6,
+        0.42,
+        0.6
+      ],
+      "scale": [
+        1.3,
+        0.07,
+        0.7
+      ],
+      "materials": [
+        "desk-oak"
+      ]
+    },
+    {
+      "id": "coffee-leg-a",
+      "asset": "unit-box",
+      "pos": [
+        -3.15,
+        0.2,
+        0.32
+      ],
+      "scale": [
+        0.06,
+        0.4,
+        0.06
+      ],
+      "materials": [
+        "metal-dark"
+      ]
+    },
+    {
+      "id": "coffee-leg-b",
+      "asset": "unit-box",
+      "pos": [
+        -2.05,
+        0.2,
+        0.32
+      ],
+      "scale": [
+        0.06,
+        0.4,
+        0.06
+      ],
+      "materials": [
+        "metal-dark"
+      ]
+    },
+    {
+      "id": "coffee-leg-c",
+      "asset": "unit-box",
+      "pos": [
+        -3.15,
+        0.2,
+        0.88
+      ],
+      "scale": [
+        0.06,
+        0.4,
+        0.06
+      ],
+      "materials": [
+        "metal-dark"
+      ]
+    },
+    {
+      "id": "coffee-leg-d",
+      "asset": "unit-box",
+      "pos": [
+        -2.05,
+        0.2,
+        0.88
+      ],
+      "scale": [
+        0.06,
+        0.4,
+        0.06
+      ],
+      "materials": [
+        "metal-dark"
+      ]
+    },
+    {
+      "id": "desk-top",
+      "asset": "unit-box",
+      "pos": [
+        3.4,
+        0.74,
+        -1.1
+      ],
+      "scale": [
+        1.7,
+        0.07,
+        0.8
+      ],
+      "materials": [
+        "desk-oak"
+      ]
+    },
+    {
+      "id": "desk-leg-a",
+      "asset": "unit-box",
+      "pos": [
+        2.65,
+        0.36,
+        -1.4
+      ],
+      "scale": [
+        0.07,
+        0.72,
+        0.07
+      ],
+      "materials": [
+        "metal-dark"
+      ]
+    },
+    {
+      "id": "desk-leg-b",
+      "asset": "unit-box",
+      "pos": [
+        4.15,
+        0.36,
+        -1.4
+      ],
+      "scale": [
+        0.07,
+        0.72,
+        0.07
+      ],
+      "materials": [
+        "metal-dark"
+      ]
+    },
+    {
+      "id": "desk-leg-c",
+      "asset": "unit-box",
+      "pos": [
+        2.65,
+        0.36,
+        -0.8
+      ],
+      "scale": [
+        0.07,
+        0.72,
+        0.07
+      ],
+      "materials": [
+        "metal-dark"
+      ]
+    },
+    {
+      "id": "desk-leg-d",
+      "asset": "unit-box",
+      "pos": [
+        4.15,
+        0.36,
+        -0.8
+      ],
+      "scale": [
+        0.07,
+        0.72,
+        0.07
+      ],
+      "materials": [
+        "metal-dark"
+      ]
+    },
+    {
+      "id": "chair-den",
+      "asset": "chair",
+      "pos": [
+        3.3,
+        0,
+        -0.1
+      ],
+      "rot": [
+        0,
+        170,
+        0
+      ],
+      "slots": 1,
+      "materials": [
+        "sofa-boucle"
+      ]
+    },
+    {
+      "id": "shelf",
+      "asset": "unit-box",
+      "pos": [
+        5.6,
+        1.2,
+        -1.6
+      ],
+      "scale": [
+        0.4,
+        2.4,
+        1.6
+      ],
+      "materials": [
+        "desk-oak"
+      ]
+    },
+    {
+      "id": "plant",
+      "asset": "plant",
+      "pos": [
+        4.9,
+        0,
+        2.4
+      ],
+      "scale": [
+        2.2,
+        2.2,
+        2.2
+      ],
+      "slots": 5,
+      "materials": [
+        "ceramic",
+        "leaf",
+        "leaf",
+        "leaf",
+        "leaf"
+      ]
+    },
+    {
+      "id": "art",
+      "asset": "art",
+      "pos": [
+        3.4,
+        2.0,
+        -3.96
+      ],
+      "materials": [
+        "art-warm"
+      ]
+    }
+  ],
+  "lights": {
+    "slots": [
+      {
+        "type": "sun",
+        "color": "#fff1dc",
+        "intensity": 2.1,
+        "dir": [
+          -28,
+          42
+        ],
+        "shadow": true
+      },
+      {
+        "type": "hemi",
+        "skyColor": "#a9bdd8",
+        "groundColor": "#30261e",
+        "intensity": 0.65
+      },
+      {
+        "type": "point",
+        "color": "#ffd2a1",
+        "intensity": 8,
+        "pos": [
+          -3.2,
+          2.45,
+          0.4
+        ],
+        "distance": 7,
+        "decay": 2
+      },
+      {
+        "type": "point",
+        "color": "#ffe1bd",
+        "intensity": 5,
+        "pos": [
+          3.4,
+          2.3,
+          -1.0
+        ],
+        "distance": 6,
+        "decay": 2
+      }
+    ],
+    "shadowFocus": [
+      0,
+      0.9,
+      -0.5
+    ]
+  },
+  "atmosphere": {
+    "fog": {
+      "density": 0.01,
+      "shaftGain": 0.18,
+      "uniform": 0.5,
+      "haze": "#2b2a33",
+      "box": [
+        [
+          -6,
+          0,
+          -4.2
+        ],
+        [
+          6,
+          3.4,
+          4.2
+        ]
+      ],
+      "aperture": {
+        "axis": "z",
+        "at": -3.98,
+        "rect": [
+          -4.42,
+          1.08,
+          -1.98,
+          2.52
+        ],
+        "softness": 0.3
+      }
+    }
+  }
+}

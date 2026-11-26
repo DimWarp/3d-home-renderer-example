@@ -20,11 +20,14 @@
 
 ```
 页面层  pages/index.html      仪表盘：能力清单 + 指向用例
-        pages/interior.html   主用例（约 80% 的能力）
+        pages/interior.html   主用例（参考场景复刻，约 80% 的能力）
+        pages/showroom.html   自建双房间（客厅 + 书房，按需加载 assets/ 下的 GLB）
         pages/edge-cases.html 坏数据隔离
         pages/perf.html       压力与过程
 数据层  baseline/views.json   机位定义（固定视角，契约）
-        scenes/*.ir.json      场景数据（M1-3 起）
+        scenes/room.json      参考场景 IR
+        scenes/showroom.json  自建双房间布局 + 材质 + 灯光
+        scenes/showroom-views.json 自建场景机位
 工具层  tools/*.mjs           截图 / 比对 / 指纹
 ```
 

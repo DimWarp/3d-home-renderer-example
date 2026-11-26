@@ -22,7 +22,8 @@
 start.bat             # Windows cmd
 ```
 
-起好后打开 `http://localhost:5178/pages/interior.html`。
+起好后打开 `http://localhost:5178/pages/interior.html`（参考场景复刻）或
+`http://localhost:5178/pages/showroom.html`（自建双房间：客厅 + 书房，按需加载 `assets/` 里的 GLB）。
 
 `start.sh --no-build` 跳过库构建（库没改过时更快）；`--rebuild` 强制重装依赖。
 **改了库的源码必须重新构建**——示例消费的是库的 `dist/`，不是源码；
@@ -35,6 +36,7 @@ npm install
 npm run scene:check                              # 校验参考场景未被改动
 node tools/capture.mjs --views baseline/views.json --outdir .cache/ref   # 拍参考场景
 node tools/capture.mjs --url pages/interior.html --views baseline/views.json --outdir .cache/lib
+node tools/capture.mjs --url pages/showroom.html --views scenes/showroom-views.json --outdir .cache/showroom
 node tools/compare.mjs .cache/ref/overview.png .cache/lib/overview.png --out .cache/diff.png
 ```
 
