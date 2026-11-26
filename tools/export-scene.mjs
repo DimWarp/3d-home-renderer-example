@@ -167,12 +167,63 @@ const data = await page.evaluate((precision) => {
         matIdByUUID.set(m.uuid, matId);
 
         /* 程序化基底：只有库真的实现了的才声明，其余一律 generic。
-           k=1 是木材（年轮 + 导管孔），库里的基底名 oak；胡桃木/深色木只是配色不同。 */
+             k=1 是木材（年轮 + 导管孔），库里的基底名 oak；胡桃木/深色木只是配色不同。
+             cat='paint' 是墙面涂料（参考场景里是 canvas 贴图，我们换成石灰洗基底 +
+             平色配色：墙面要的是"一大片不均匀的哑光"，不是一张 1.4m 的贴图）。 */
         const def = m.userData?.def || {};
-        const baseName = def.k === 1 ? (['oak', 'walnut', 'darkwood', 'whiteoak'].includes(def.id) ? def.id : 'oak') : 'generic';
-        const surface = baseName !== 'generic' && def.k === 1 && Array.isArray(def.c)
-          ? { size: def.size, colors: def.c, params: def.p, seed: def.seed ?? 0 }
-          : undefined;
+        const cat = def.cat;
+        const isWood = def.k === 1;
+        const isPaint = cat === 'paint';
+        const baseName = isWood
+          ? (['oak', 'walnut', 'darkwood', 'whiteoak'].includes(def.id) ? def.id : 'oak')
+          : isPaint ? (def.id === 'limewash' || def.id === 'clay' ? def.id : 'plaster')
+          : 'generic';
+
+        /* 涂料没有调色板：从平色推三个（底色 / 偏深 / 偏浅）。
+           石灰洗本来就只有一个色号，明暗差来自刷痕，不由配色给。
+           直接按 sRGB 的 0~255 缩放，不引入 THREE（这段跑在页面里，作用域里没有它）。 */
+        const shade = (hexColor, k) => {
+          const n = parseInt(String(hexColor).replace('#', ''), 16);
+          const f = v => Math.max(0, Math.min(255, Math.round(v * k)));
+          const r = f((n >> 16) & 255), g = f((n >> 8) & 255), b = f(n & 255);
+          return '#' + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
+        };
+        let surface;
+        if (isWood && Array.isArray(def.c)) {
+          surface = { size: def.size, colors: def.c, params: def.p, seed: def.seed ?? 0 };
+        } else if (isPaint && avg) {
+          surface = {
+            size: def.size ?? [1.4, 1.4],
+            colors: [shade(avg, 0.97), shade(avg, 0.94), shade(avg, 1.03)],
+            /* 斑驳强度 0.35：参考的石灰洗只有 ±15 个灰阶，墙是大面积，
+               1.0 在这套灯光下会变成一团团云。 */
+            params: [0.35, 1, 0.30, 0.94],
+            seed: (def.seed ?? 7) % 97,
+          };
+        }
+
+        /* 拼缝层（板条 / 方砖）：参数从运行时已经解算好的 uniform 里读，
+           比在导出器里再猜一遍 PAT_DEF 可靠 —— 页面上滑过的滑块也能带出来。 */
+        const pu = m.userData?.patU;
+        const patId = m.userData?.p?.pat;
+        let pattern;
+        if (pu && (patId === 'plank' || patId === 'tile')) {
+          const randomRows = pu.uPatSRand.value > 0.5;
+          const rows = Math.max(1, pu.uPatSRow.value);
+          pattern = {
+            kind: patId,
+            cell: [pu.uPatCell.value.x, pu.uPatCell.value.y],
+            /* 随机错位 = 每行一个整板长的随机相位（jitter 1）；
+               规则错位 = 每行平移 距离/行数 个板长 */
+            offset: randomRows ? 0 : pu.uPatSDist.value / rows,
+            jitter: randomRows ? 1 : 0,
+            seam: pu.uPatSeam.value,
+            depth: pu.uPatDepth.value,
+            /* 每块色差：参考场景是 mul = 1 + (r-0.5)*jit，幅度就是 jit/2 */
+            tint: pu.uPatJit.value * 0.5,
+            color: '#' + pu.uPatColor.value.getHexString(),
+          };
+        }
 
         /* 世界空间细节层：所有材质都有（涂料 22 / 木 30 / 织物 85 周期每米），
            它就是"表面颗粒"的来源，少了这层纯色材质会像塑料 */
@@ -184,6 +235,7 @@ const data = await page.evaluate((precision) => {
         materials[matId] = {
           base: baseName,
           ...(surface ? { surface } : {}),
+          ...(pattern ? { pattern } : {}),
           ...(bump ? { bump } : {}),
           pbr: {
             // 有程序化基底时配色在 surface 里，这里必须是白：否则两层颜色相乘

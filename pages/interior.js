@@ -58,6 +58,10 @@ if (q.has('noenv')) ir.env = { ...ir.env, intensity: 0 };
 if (q.has('nodetail')) {
   for (const m of Object.values(ir.materials)) delete m.bump;
 }
+// ?nopattern：关掉拼缝层，用来判断"那些虚线是板缝还是别的 pass"
+if (q.has('nopattern')) {
+  for (const m of Object.values(ir.materials)) delete m.pattern;
+}
 if (q.has('noshadow')) {
   for (const it of ir.items) it.renderState.castShadow = false;
   for (const s of ir.lights.slots) if (s) s.shadow = false;
