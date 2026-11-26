@@ -1,0 +1,271 @@
+#!/usr/bin/env node
+/* 把参考场景导出成 IR 的几何与材质数据（一次性转换，产物入库）。
+
+   为什么用"从运行时导出"而不是手工转录：
+     参考场景里的几何是代码拼出来的（box / bevelBox / pillowBox），手工抄尺寸必然出错；
+     从 __dbg.objects 取合并后的顶点，能保证与基准画面同源。
+
+   产物 scenes/room.json 只含**数据**（顶点数组、材质参数、灯、机位），不含 three 对象。
+   示例页面负责把数组重新组装成 BufferGeometry 再交给库。
+
+   用法：
+     node tools/export-scene.mjs
+     node tools/export-scene.mjs --out scenes/room.json --precision 4
+*/
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import puppeteer from 'puppeteer-core';
+import { resolveBrowser, argsFor } from './browser.mjs';
+
+const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+
+function parseArgs(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i++) {
+    if (!argv[i].startsWith('--')) continue;
+    const k = argv[i].slice(2);
+    const v = argv[i + 1];
+    if (v === undefined || v.startsWith('--')) out[k] = true;
+    else { out[k] = v; i++; }
+  }
+  return out;
+}
+
+const args = parseArgs(process.argv.slice(2));
+const outPath = path.resolve(ROOT, String(args.out ?? 'scenes/room.json'));
+const url = pathToFileURL(path.join(ROOT, 'legacy/scene.html')).href;
+
+const browser = await puppeteer.launch({
+  executablePath: resolveBrowser(),
+  headless: 'new',
+  args: argsFor({}),
+  defaultViewport: { width: 640, height: 360, deviceScaleFactor: 1 },
+});
+const page = await browser.newPage();
+const errors = [];
+page.on('pageerror', e => errors.push(e.message));
+
+await page.evaluateOnNewDocument(() => { performance.now = () => 0; });
+await page.goto(url, { waitUntil: 'load', timeout: 120000 });
+await page.waitForFunction(() => window.__dbg && window.__dbg.objects.length > 0, { timeout: 90000, polling: 250 });
+
+const data = await page.evaluate((precision) => {
+  const d = window.__dbg;
+  const r = v => Math.round(v * 10 ** precision) / 10 ** precision;
+  const hex = c => (c && c.getHexString ? '#' + c.getHexString() : '#ffffff');
+
+  /** 贴图的平均色：把图画到 1×1 canvas 上取像素。没有贴图就用材质本色 */
+  const avgColor = (mat) => {
+    const img = mat?.map?.image;
+    if (!img) return null;
+    try {
+      const c = document.createElement('canvas');
+      c.width = c.height = 1;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, 1, 1);
+      const p = ctx.getImageData(0, 0, 1, 1).data;
+      return '#' + [p[0], p[1], p[2]].map(v => v.toString(16).padStart(2, '0')).join('');
+    } catch { return null; }
+  };
+
+  /** 把一个物件的所有 parts 合并成一套属性数组（参考场景里每个物件只有一种材质） */
+  const mergeParts = (geos) => {
+    let nPos = 0, nIdx = 0, hasUV = false;
+    for (const g of geos) {
+      nPos += g.attributes.position.count;
+      nIdx += g.index ? g.index.count : g.attributes.position.count;
+      if (g.attributes.uv) hasUV = true;
+    }
+    const position = new Float32Array(nPos * 3);
+    const normal = new Float32Array(nPos * 3);
+    const uv = hasUV ? new Float32Array(nPos * 2) : null;
+    const index = new Uint32Array(nIdx);
+
+    let vo = 0, io = 0;
+    for (const g of geos) {
+      const p = g.attributes.position, n = g.attributes.normal, t = g.attributes.uv;
+      for (let i = 0; i < p.count; i++) {
+        position[(vo + i) * 3] = p.getX(i);
+        position[(vo + i) * 3 + 1] = p.getY(i);
+        position[(vo + i) * 3 + 2] = p.getZ(i);
+        if (n) {
+          normal[(vo + i) * 3] = n.getX(i);
+          normal[(vo + i) * 3 + 1] = n.getY(i);
+          normal[(vo + i) * 3 + 2] = n.getZ(i);
+        }
+        if (uv) {
+          uv[(vo + i) * 2] = t ? t.getX(i) : 0;
+          uv[(vo + i) * 2 + 1] = t ? t.getY(i) : 0;
+        }
+      }
+      if (g.index) {
+        for (let i = 0; i < g.index.count; i++) index[io + i] = g.index.getX(i) + vo;
+        io += g.index.count;
+      } else {
+        for (let i = 0; i < p.count; i++) index[io + i] = i + vo;
+        io += p.count;
+      }
+      vo += p.count;
+    }
+
+    // 包围盒
+    const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < position.length; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        const v = position[i + k];
+        if (v < mn[k]) mn[k] = v;
+        if (v > mx[k]) mx[k] = v;
+      }
+    }
+    return {
+      geometry: {
+        position: Array.from(position, r),
+        normal: Array.from(normal, r),
+        uv: uv ? Array.from(uv, r) : null,
+        index: Array.from(index),
+      },
+      bounds: [mn.map(r), mx.map(r)],
+      triangles: index.length / 3,
+    };
+  };
+
+  const assets = {};
+  const materials = {};
+  const items = [];
+  const matIdByUUID = new Map();
+  const usedIds = new Set();
+  const slug = (name, i) => {
+    const base = 'o' + String(i).padStart(2, '0') + '-' + name.replace(/[^\w\u4e00-\u9fa5]+/g, '-').replace(/^-|-$/g, '');
+    let id = base, n = 1;
+    while (usedIds.has(id)) id = base + '-' + (++n);
+    usedIds.add(id);
+    return id;
+  };
+
+  d.objects.forEach((o, i) => {
+    const geos = (o.parts && o.parts.length ? o.parts : (o.mesh?.geometry ? [o.mesh.geometry] : []))
+      .filter(g => g && g.attributes && g.attributes.position);
+    if (!geos.length) return;
+
+    const id = slug(o.name || 'object', i);
+    const merged = mergeParts(geos);
+    assets[id] = {
+      geometry: merged.geometry,
+      bounds: merged.bounds,
+      uvMeters: o.uvM || null,
+      triangles: merged.triangles,
+    };
+
+    // 材质去重
+    let mid = null;
+    const m = o.mat;
+    if (m) {
+      if (!matIdByUUID.has(m.uuid)) {
+        const avg = avgColor(m);
+        const matId = 'mat-' + String(matIdByUUID.size + 1).padStart(2, '0');
+        matIdByUUID.set(m.uuid, matId);
+        materials[matId] = {
+          base: 'generic',
+          pbr: {
+            color: avg ?? hex(m.color),
+            roughness: m.roughness ?? 1,
+            metalness: m.metalness ?? 0,
+            alpha: m.transparent ? 'blend' : 'opaque',
+            doubleSided: m.side === 2,
+          },
+          _source: { color: hex(m.color), hasMap: !!m.map, avgColor: avg, name: m.name || null },
+        };
+      }
+      mid = matIdByUUID.get(m.uuid);
+    }
+
+    const mesh = o.mesh;
+    const matrix = mesh ? mesh.matrixWorld.toArray() : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+    items.push({
+      id,
+      asset: id,
+      matrix: matrix.map(r),
+      materials: mid ? [mid] : [],
+      renderState: { visible: true, castShadow: true, receiveShadow: true },
+      dynamic: o.grp === 'furn',
+      _source: { name: o.name, grp: o.grp },
+    });
+  });
+
+  // ── 灯 ──
+  const v3 = v => [+v.x.toFixed(4), +v.y.toFixed(4), +v.z.toFixed(4)];
+  const deg = rad => +(rad * 180 / Math.PI).toFixed(3);
+  const slots = [];
+
+  if (d.sun) {
+    const p = d.sun.position, t = d.sun.target.position;
+    const dx = p.x - t.x, dy = p.y - t.y, dz = p.z - t.z;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    const elev = Math.asin(dy / len) * 180 / Math.PI;
+    const azim = Math.atan2(dx, dz) * 180 / Math.PI;
+    slots.push({
+      type: 'sun', dir: [+azim.toFixed(3), +elev.toFixed(3)],
+      color: hex(d.sun.color), intensity: d.sun.intensity, shadow: !!d.sun.castShadow,
+    });
+  }
+  if (d.winLight) {
+    const m = new d.THREE.Matrix4().compose(
+      d.winLight.position.clone(), d.winLight.quaternion.clone(), d.winLight.scale.clone(),
+    );
+    slots.push({
+      type: 'area', matrix: m.toArray().map(r),
+      size: [d.winLight.width, d.winLight.height],
+      color: hex(d.winLight.color), intensity: d.winLight.intensity,
+    });
+  }
+  if (d.lamp) {
+    slots.push({
+      type: 'spot', pos: v3(d.lamp.position), color: hex(d.lamp.color),
+      intensity: d.lamp.intensity, distance: d.lamp.distance ?? 0,
+      decay: d.lamp.decay ?? 2, shadow: !!d.lamp.castShadow,
+      _angle: deg(d.lamp.angle), _penumbra: d.lamp.penumbra,
+      _target: v3(d.lamp.target.position),
+    });
+  }
+  if (d.fill) {
+    slots.push({
+      type: 'point', pos: v3(d.fill.position), color: hex(d.fill.color),
+      intensity: d.fill.intensity, distance: d.fill.distance ?? 0, decay: d.fill.decay ?? 2,
+    });
+  }
+  if (d.hemi) {
+    slots.push({
+      type: 'hemi', color: hex(d.hemi.color), skyColor: hex(d.hemi.color),
+      groundColor: hex(d.hemi.groundColor), intensity: d.hemi.intensity,
+    });
+  }
+
+  return {
+    meta: {
+      note: '由 tools/export-scene.mjs 从参考场景导出；几何在构建时已烘焙到世界空间，因此 item.matrix 基本为单位矩阵',
+      generatedAt: new Date().toISOString(),
+      objects: d.objects.length,
+    },
+    units: 'm',
+    up: 'y',
+    assets,
+    materials,
+    items,
+    lights: { slots },
+    env: { preset: 'interior-day', intensity: 1, rotation: 0, exposure: 1 },
+  };
+}, Number(args.precision ?? 4));
+
+await browser.close();
+
+await fs.mkdir(path.dirname(outPath), { recursive: true });
+const json = JSON.stringify(data);
+await fs.writeFile(outPath, json + '\n');
+
+const tris = Object.values(data.assets).reduce((a, x) => a + x.triangles, 0);
+console.log(`[export] ${path.relative(ROOT, outPath)}  ${(json.length / 1024 / 1024).toFixed(2)}MB`);
+console.log(`[export] 资产 ${Object.keys(data.assets).length} · 物件 ${data.items.length} · 材质 ${Object.keys(data.materials).length} · 三角 ${tris}`);
+console.log(`[export] 灯槽 ${data.lights.slots.map(s => s.type).join(' / ')}`);
+if (errors.length) { console.log('[export] 页面错误:', errors.slice(0, 3)); process.exitCode = 1; }
