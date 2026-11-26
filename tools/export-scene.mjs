@@ -174,9 +174,13 @@ const data = await page.evaluate((precision) => {
         const cat = def.cat;
         const isWood = def.k === 1;
         const isPaint = cat === 'paint';
+        /* k=8 圈绒（沙发）、k=13 短绒（地毯）：织物也走程序化基底，
+           不再是"平色 + 一层世界空间噪声"的塑料。 */
+        const isFabric = cat === 'fabric' && (def.k === 8 || def.k === 13);
         const baseName = isWood
           ? (['oak', 'walnut', 'darkwood', 'whiteoak'].includes(def.id) ? def.id : 'oak')
           : isPaint ? (def.id === 'limewash' || def.id === 'clay' ? def.id : 'plaster')
+          : isFabric ? (def.k === 8 ? 'boucle' : 'rug')
           : 'generic';
 
         /* 涂料没有调色板：从平色推三个（底色 / 偏深 / 偏浅）。
@@ -199,6 +203,22 @@ const data = await page.evaluate((precision) => {
                1.0 在这套灯光下会变成一团团云。 */
             params: [0.35, 1, 0.30, 0.94],
             seed: (def.seed ?? 7) % 97,
+          };
+        } else if (isFabric && Array.isArray(def.c)) {
+          /* 圈绒一块料 0.2m（repeat 5/m）；地毯的 repeat [4.6,3.2] 是按
+             毯面真实长宽给的，也就是 1m 一块——不能拿 1/repeat 当地毯块大小，
+             否则 96 簇会缩到 2cm 里，绒头密成砂纸。 */
+          const rep = Array.isArray(def.repeat) ? def.repeat : null;
+          const size = def.k === 13
+            ? [1, 1]
+            : (rep && rep[0] > 0 && rep[1] > 0 ? [1 / rep[0], 1 / rep[1]] : (def.size ?? [0.2, 0.2]));
+          surface = {
+            size,
+            colors: def.c,
+            params: def.k === 13
+              ? [def.p?.[0] || 96, 14, 460, 0.97]
+              : [34, 1, 0.95, 1],
+            seed: def.seed ?? 0,
           };
         }
 
