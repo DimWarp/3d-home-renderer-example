@@ -1,0 +1,3791 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>切角房间 · 高效渲染管线</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0a0c11;color:#e8ecf4;font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif}
+  #ui{position:fixed;left:16px;top:16px;z-index:20;width:258px;padding:15px 17px;border-radius:14px;background:rgba(16,20,29,.86);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.1);box-shadow:0 10px 32px rgba(0,0,0,.45)}
+  h1{font-size:15px;margin:0 0 5px;font-weight:600}
+  p{font-size:11.5px;line-height:1.65;color:#9aa6b8;margin:0 0 11px}
+  .row{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+  button{flex:1;min-width:62px;padding:6px 4px;font-size:11.5px;color:#d5deed;background:#1e2532;border:1px solid #333d52;border-radius:7px;cursor:pointer;transition:.15s}
+  button:hover{background:#28313f;border-color:#4d5d7e}
+  button.on{background:#35538c;border-color:#6b8cd4;color:#fff}
+  .kv{font-size:11.5px;line-height:1.85;color:#b9c4d4}
+  #stats{margin-top:10px;padding-top:9px;border-top:1px solid rgba(255,255,255,.1);font-size:11px;line-height:1.7;color:#8fa0b8;font-variant-numeric:tabular-nums}
+  #stats b{color:#cfe0f5;font-weight:600}
+  #hint{position:fixed;right:16px;bottom:14px;font-size:12px;color:#6f7b90;z-index:20}
+  /* 面板可折叠：标题栏常驻，正文整体收起 */
+  #ui{display:flex;flex-direction:column;max-height:calc(100vh - 32px);box-sizing:border-box}
+  #bar{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+  #bar h1{margin:0;flex:1}
+  #fold{flex:0 0 auto;min-width:0;width:auto;padding:3px 9px;font-size:11px;line-height:1.2;color:#9aa6b8}
+  #body{overflow-y:auto;overflow-x:hidden;padding-right:3px;scrollbar-width:thin}
+  #ui.collapsed #body{display:none}
+  #body::-webkit-scrollbar{width:5px}
+  #body::-webkit-scrollbar-thumb{background:#333d52;border-radius:3px}
+
+  /* 每个渲染特性一节，点标题展开 */
+  details.sec{margin:7px 0 0;border-top:1px solid rgba(255,255,255,.075);padding-top:6px}
+  details.sec>summary{list-style:none;cursor:pointer;font-size:11.5px;color:#c3cfe2;display:flex;align-items:center;gap:5px;padding:2px 0;user-select:none}
+  details.sec>summary::-webkit-details-marker{display:none}
+  details.sec>summary::before{content:'▸';color:#7c8aa3;font-size:9px;transition:.15s}
+  details.sec[open]>summary::before{content:'▾'}
+  details.sec>summary:hover{color:#e6eefc}
+  .ctl{margin:6px 0 1px}
+  .ctl .lab{display:flex;justify-content:space-between;font-size:10.5px;color:#8fa0b8;margin-bottom:1px}
+  .ctl .lab b{color:#cfe0f5;font-weight:600;font-variant-numeric:tabular-nums}
+  .ctl input[type=range]{width:100%;height:12px;margin:0;accent-color:#6b8cd4;background:transparent}
+  .chk{display:flex;align-items:center;gap:7px;margin:7px 0 2px;font-size:10.5px;color:#8fa0b8;cursor:pointer;user-select:none}
+  /* 原生 checkbox 在暗底面板上是一块刺眼的白方块，自己画一个 */
+  .chk input{appearance:none;-webkit-appearance:none;position:relative;width:13px;height:13px;margin:0;
+       background:#1b2230;border:1px solid #46536b;border-radius:3px;cursor:pointer;transition:.12s}
+  .chk input:checked{background:#6b8cd4;border-color:#6b8cd4}
+  .chk input:checked::after{content:'';position:absolute;left:4px;top:1px;width:4px;height:8px;
+       border:solid #0f1520;border-width:0 2px 2px 0;transform:rotate(40deg)}
+  .chk:hover{color:#c3cfe2}
+  /* 缝色：色块 + 十六进制，原生 color input 藏起来只当取色器用 */
+  .clr{display:flex;align-items:center;gap:7px;margin:8px 0 2px;font-size:10.5px;color:#8fa0b8;cursor:pointer;user-select:none}
+  .clr i{width:16px;height:16px;border-radius:3px;border:1px solid #46536b;flex:0 0 auto}
+  .clr b{margin-left:auto;color:#cfe0f5;font-weight:600;font-variant-numeric:tabular-nums}
+  .clr input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+  .clr:hover{color:#c3cfe2}
+  #err{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:99;color:#ff8b8b;font-size:13px;display:none;max-width:70%}
+
+  /* 右侧材质面板：选中物体才出现。层级与左侧一致，避免两套观感。 */
+  #mat{position:fixed;right:16px;top:16px;z-index:21;width:238px;max-height:calc(100vh - 32px);overflow-y:auto;
+       padding:13px 15px 14px;border-radius:14px;background:rgba(16,20,29,.88);backdrop-filter:blur(10px);
+       border:1px solid rgba(255,255,255,.1);box-shadow:0 10px 32px rgba(0,0,0,.45);display:none;
+       scrollbar-width:thin;box-sizing:border-box}
+  #mat.show{display:block}
+  #mat::-webkit-scrollbar{width:5px}
+  #mat::-webkit-scrollbar-thumb{background:#333d52;border-radius:3px}
+  #mat h2{font-size:12.5px;margin:0 26px 2px 0;font-weight:600;color:#e8ecf4}
+  #mat .sub{font-size:10.5px;color:#7c8aa3;margin-bottom:9px;line-height:1.5}
+  #matClose{position:absolute;right:9px;top:9px;width:auto;min-width:0;padding:1px 7px;font-size:13px;line-height:1.5;color:#8fa0b8}
+  .mrow{display:flex;align-items:center;gap:7px;margin:7px 0}
+  .mrow span{flex:0 0 30px;font-size:10.5px;color:#8fa0b8}
+  .mrow select{flex:1;min-width:0;background:#1e2532;color:#d5deed;border:1px solid #333d52;border-radius:7px;
+       padding:5px 6px;font-size:11.5px;outline:none;font-family:inherit}
+  .mrow select:focus{border-color:#6b8cd4}
+  #matSep{height:1px;background:rgba(255,255,255,.09);margin:11px 0 3px}
+
+</style>
+</head>
+<body>
+<div id="ui">
+  <div id="bar">
+    <h1>切角房间 · 高效管线</h1>
+    <button id="fold" title="折叠 / 展开参数面板">收起</button>
+  </div>
+  <div id="body">
+    <p>场景只提交一次；AO 半分辨率、雾 1/4 分辨率，全屏合成合并成一趟。<br>
+景深在合成里做，调色单独一趟，都在色调映射之前。<br>
+抗锯齿开的是主缓冲的多重采样（MSAA），只管几何边缘，默认关。</p>
+    <div class="row" id="toggles">
+      <button id="ao" class="on">AO</button>
+      <button id="bloom" class="on">辉光</button>
+      <button id="grade" class="on">调色</button>
+      <button id="dof" class="on">景深</button>
+      <button id="fog" class="on">体积雾</button>
+      <button id="dust" class="on">浮尘</button>
+      <button id="detail" class="on">材质</button>
+      <button id="env" class="on">环境光</button>
+    </div>
+    <div class="row" id="time">
+      <button data-t="day" class="on">白天</button>
+      <button data-t="dusk">黄昏</button>
+      <button data-t="night">夜晚</button>
+    </div>
+    <div class="row" id="q">
+      <button data-q="1" class="on">100%</button>
+      <button data-q="0.75">75%</button>
+      <button data-q="0.5">50%</button>
+    </div>
+    <div class="row" id="aa">
+      <button data-aa="0" class="on" title="关闭多重采样：几何边缘是硬台阶，最快">AA 关</button>
+      <button data-aa="2" title="2× 多重采样：窗框、家具轮廓的边缘平滑一档">AA 2×</button>
+      <button data-aa="4" title="4× 多重采样：几何边缘最干净，显存与带宽也最贵">AA 4×</button>
+    </div>
+    <div id="panels"></div>
+    <div id="stats">
+      -- fps · -- ms<br>
+      绘制 -- 次 · 三角 --<br>
+      着色器 -- 个 · 场景 -- 趟
+    </div>
+  </div>
+</div>
+<div id="err"></div>
+<div id="mat">
+  <h2 id="matName">—</h2>
+  <button id="matClose" title="取消选中">×</button>
+  <div class="sub" id="matSub">已选中</div>
+  <div class="mrow"><span>分类</span><select id="selCat"></select></div>
+  <div class="mrow"><span>材质</span><select id="selMat"></select></div>
+  <div class="mrow"><span>纹理</span><select id="selPat"></select></div>
+  <div id="matSep"></div>
+  <div id="matParams"></div>
+</div>
+<div id="hint">拖动旋转 · 滚轮缩放 · 点选物体改材质</div>
+
+<script type="importmap">
+{"imports":{"three":"https://unpkg.com/three@0.187.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.187.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+
+window.addEventListener('error', e => {
+  const el = document.getElementById('err');
+  el.style.display = 'block';
+  el.textContent = '运行出错：' + (e.message || e.error);
+});
+
+/* ================= 纹理工具 ================= */
+let seed = 7;
+const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+const cv = s => { const c = document.createElement('canvas'); c.width = c.height = s; return [c, c.getContext('2d')]; };
+const tex = (c, srgb = false, rx = 1, ry = 1) => {
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(rx, ry);
+  t.anisotropy = 8;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+};
+
+/* 灰度 → 切线空间法线（Sobel 梯度） */
+function normalMap(src, strength = 2) {
+  const S = src.width;
+  const d = src.getContext('2d').getImageData(0, 0, S, S).data;
+  const out = document.createElement('canvas'); out.width = out.height = S;
+  const ctx = out.getContext('2d');
+  const img = ctx.createImageData(S, S);
+  const H = (x, y) => {
+    x = (x + S) % S; y = (y + S) % S;
+    const i = (y * S + x) * 4;
+    return (d[i] * .299 + d[i + 1] * .587 + d[i + 2] * .114) / 255;
+  };
+  const s = strength * .5;
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const gx = H(x + 1, y) - H(x - 1, y);
+    const gy = H(x, y + 1) - H(x, y - 1);
+    let nx = -gx * s, ny = gy * s, nz = 1;
+    const L = Math.hypot(nx, ny, nz);
+    const i = (y * S + x) * 4;
+    img.data[i] = (nx / L * .5 + .5) * 255;
+    img.data[i + 1] = (ny / L * .5 + .5) * 255;
+    img.data[i + 2] = (nz / L * .5 + .5) * 255;
+    img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return out;
+}
+
+/* ================= 材质生成 ================= */
+
+/* 墙面涂料：接近纯色 + 极轻颗粒 */
+function plaster(hex, rough = 0.92) {
+  const S = 512, [c, x] = cv(S), [h, hx] = cv(S), [r, rx] = cv(S);
+  x.fillStyle = hex; x.fillRect(0, 0, S, S);
+  hx.fillStyle = '#808080'; hx.fillRect(0, 0, S, S);
+  const g = Math.floor(rough * 255);
+  rx.fillStyle = `rgb(${g},${g},${g})`; rx.fillRect(0, 0, S, S);
+  for (let i = 0; i < 6000; i++) {
+    x.fillStyle = `rgba(255,255,255,${rnd() * .035})`;
+    x.fillRect(rnd() * S, rnd() * S, 2, 2);
+    const v = 118 + rnd() * 24;
+    hx.fillStyle = `rgba(${v},${v},${v},.6)`;
+    hx.fillRect(rnd() * S, rnd() * S, 2, 2);
+  }
+  return { map: tex(c, true, 1.4, 1.4), roughnessMap: tex(r, false, 1.4, 1.4), normalMap: tex(normalMap(h, .45), false, 1.4, 1.4) };
+}
+
+/* ================= 程序化布料：按 surf() 逐行移植 =================
+
+   布料不是 canvas 画的，是一段 GLSL 用 GPU 渲进 512² 的 RenderTarget：
+     uKind = 材质种类（7 亚麻 / 8 圈绒 / 9 丝绒 / 10 皮革 / 11 针织 / 12 毛毡）
+     uC0..uC3 = 配色，uP = 该种类的参数，uBump = 凹凸系数
+   一次调用写两张图：out=0 存"颜色 + 粗糙度(alpha)"，out=1 存"法线 + 高度(alpha)"。
+
+   这里把同一个 surf() 用 JS 重写一遍。为什么不用 GPU：一来要按需生成（用户点哪个
+   才生成哪个），二来 JS 里能直接拿到浮点高度场算精确法线，省得再读回 RT。
+   代价是每个材质生成要 0.3~1 秒，所以生成结果按材质缓存。
+
+   三处关键，弄错了就不像：
+     1) 配色在**线性空间**里混，最后才转 sRGB。直接拿 sRGB 值混会整体发灰。
+     2) 法线用"前向差分 × uBump × 分辨率 × 0.004"（他定的系数），不是随便拍的强度。
+     3) 平铺尺度 = uScale / size，其中布料的 uScale = 0.8 / max(size/0.2, 1)
+        —— 所以大花纹（丝绒 .6m）反而铺得更稀，这是经验值。 */
+
+/* ---- 噪声基元（h21 / vn / fbm / wor） ---- */
+const hash21 = (px, py, seed) => {
+  let qx = (Math.floor(px) + 40000 + seed) >>> 0;
+  let qy = (Math.floor(py) + 40000 + seed * 7) >>> 0;
+  qx = Math.imul(qx, 1597334673) >>> 0;
+  qy = Math.imul(qy, 3812015801) >>> 0;
+  let n = Math.imul((qx ^ qy) >>> 0, 1597334673) >>> 0;
+  n = (n ^ (n >>> 16)) >>> 0;
+  n = Math.imul(n, 2246822519) >>> 0;
+  n = (n ^ (n >>> 13)) >>> 0;
+  return n / 4294967295;
+};
+
+const pmod = (a, b) => a - b * Math.floor(a / b);
+const fade = t => t * t * (3 - 2 * t);
+const sstep = (a, b, x) => { const t = x <= a ? 0 : x >= b ? 1 : (x - a) / (b - a); return t * t * (3 - 2 * t); };
+const lin2srgb = v => (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
+
+/* 周期性值噪声。per 必须是整数倍周期，否则平铺处会接不上。 */
+const vnoise = (px, py, gx, gy, hs) => {
+  const ix = Math.floor(px), iy = Math.floor(py);
+  const ux = fade(px - ix), uy = fade(py - iy);
+  const a0 = pmod(ix, gx), b0 = pmod(iy, gy);
+  const a1 = pmod(ix + 1, gx), b1 = pmod(iy + 1, gy);
+  const n00 = hs(a0, b0), n10 = hs(a1, b0), n01 = hs(a0, b1), n11 = hs(a1, b1);
+  return (n00 + (n10 - n00) * ux) * (1 - uy) + (n01 + (n11 - n01) * ux) * uy;
+};
+
+const fbm = (px, py, gx, gy, oct, hs) => {
+  let s = 0, amp = 0.5, tot = 0;
+  for (let i = 0; i < oct; i++) {
+    s += amp * vnoise(px, py, gx, gy, hs); tot += amp;
+    px *= 2; py *= 2; gx *= 2; gy *= 2; amp *= 0.5;
+  }
+  return s / tot;
+};
+
+/* Worley：返回最近格心距离，同时把"格心到该点的向量"和"格心随机值"写进 WO。
+   皮革要用到第二近距离（f2）来勾裂纹，所以两个都得留。
+   per 可以是数（正方形周期）或 [px,py] —— 洞石是横向 7 格、纵向 36 格的不等比格子。 */
+const WO = { x: 0, y: 0, f1: 0, f2: 0, w: 0 };
+const worley = (px, py, per, jit, hs) => {
+  const perX = per.length ? per[0] : per, perY = per.length ? per[1] : per;
+  const iu = Math.floor(px), iv = Math.floor(py);
+  const fx = px - iu, fy = py - iv;
+  let f1 = 9, f2 = 9;
+  for (let gy = -1; gy <= 1; gy++) {
+    for (let gx = -1; gx <= 1; gx++) {
+      const cx = pmod(iu + gx, perX), cy = pmod(iv + gy, perY);
+      const rx = gx + 0.5 + (hs(cx, cy) - 0.5) * jit - fx;
+      const ry = gy + 0.5 + (hs(cx + 19, cy + 47) - 0.5) * jit - fy;
+      const d = Math.sqrt(rx * rx + ry * ry);
+      if (d < f1) { f2 = f1; f1 = d; WO.x = rx; WO.y = ry; WO.w = hs(cx + 7, cy + 3); }
+      else if (d < f2) f2 = d;
+    }
+  }
+  WO.f1 = f1; WO.f2 = f2;
+};
+
+/* ---- 五种石料（k=2..6）。石料的"结构"全在噪声里，参数表里没有 p ----
+   每个都写 o.c(线性色) / o.r(粗糙度) / o.h(高度)，和织物走同一条管线。 */
+const SURF = {
+  /* ---- 1 木材（k=1）。颜色分工：C0 早材浅 / C1 晚材深 / C2 导管孔 ----
+     这里的 p 是 uv 空间的 0~1，所以 2/6、3/40、24/520 这些频率都是"一块料之内"
+     的周期数，乘上 size 才落到米上：
+       · 2 和 6   —— 扭曲场：横向疏、纵向密，年轮才不是直线
+       · 3 / 40   —— 顺纹细丝：横向 3 周期、纵向 40 周期，拉成丝
+       · 24 / 520 —— 导管孔：横向 24、纵向 520，所以是极细的一排排短横线
+     por 同时把高度往下压 0.9：导管孔是凹进去的沟，不是浅斑点。 */
+  1: (u, v, P, C, o) => {
+    const hs = o.hs;
+    const warp = fbm(u * 2, v * 6, 2, 6, 4, hs) * P[1];
+    const wv = v * P[0] + warp + .35 * Math.sin(u * 6.2831853 + fbm(u * 1, v * 3, 1, 3, 2, hs) * 3);
+    const ring = wv - Math.floor(wv);
+    const late = sstep(.45, .85, ring) * (1 - sstep(.9, 1, ring));
+    const fig = fbm(u * 3, v * 40, 3, 40, 4, hs);
+    const t = Math.max(0, Math.min(1, late * .7 + (fig - .5) * .6));
+    const por = sstep(1 - P[2], 1, vnoise(u * 24, v * 520, 24, 520, hs));
+    const k = .9 + .2 * fbm(u * 1, v * 5, 1, 5, 3, hs);
+    for (let ch = 0; ch < 3; ch++) {
+      const c = C[0][ch] + (C[1][ch] - C[0][ch]) * t;
+      o.c[ch] = (c + (C[2][ch] - c) * por * .55) * k;
+    }
+    o.r = P[3] + por * .18 + late * .04;
+    o.h = late * .35 + fig * .25 - por * .9;
+  },
+
+  /* 2 混凝土：大团块决定深浅，叠细颗粒，再挖气孔 —— 只有约 38% 的格心真的成孔，
+     所以孔是稀疏的。气孔同时把高度往下拉 1.2（不是 0.2），它才是"洞"而不是"斑"。
+     最后一道极淡的竖向流痕，是模板浇筑留下的。
+
+     两处额外加了一点：孔的大小按格心随机值取（.07~.18 格），成孔概率再被一层
+     低频噪声调制。他原来固定半径 + 固定 62% 概率，Worley 一格一孔会排成很规整的
+     点阵 —— 铺到 1.4m 一块的墙上就是一块打孔板。混凝土的气孔本来就是大小不一、
+     一片密一片疏的。 */
+  2: (u, v, P, C, o) => {
+    const m = fbm(u * 3, v * 3, 3, 3, 6, o.hs);
+    const cl = fbm(u * 9 + .37, v * 9 + .37, 9, 9, 4, o.hs);
+    const sp = vnoise(u * 380, v * 380, 380, 380, o.hs);
+    const dens = fbm(u * 4, v * 4, 4, 4, 3, o.hs);
+    worley(u * 22, v * 22, 22, 1, o.hs);
+    const rad = .07 + .11 * WO.w;
+    const pit = (1 - sstep(rad * .55, rad, WO.f1)) * (WO.w > .30 + dens * .55 ? 1 : 0);
+    const streak = sstep(.55, 1, vnoise(u * 4, v * 90, 4, 90, o.hs));
+    const k = (.9 + .2 * cl) * (.93 + .14 * sp) * (1 - .05 * streak);
+    for (let ch = 0; ch < 3; ch++) {
+      const c = (C[1][ch] + (C[2][ch] - C[1][ch]) * sstep(.3, .72, m)) * k;
+      o.c[ch] = c + (C[1][ch] * .5 - c) * (pit * .85);
+    }
+    o.r = .8 + sp * .08;
+    o.h = m * .4 + sp * .25 - pit * 1.2;
+  },
+
+  /* 3 水磨石：底色是浅水泥 + 两层骨料。
+     大骨料：Worley 格心长出随机朝向、随机长宽的碎石。|qx|/ex 与 |qy|/ey 取大值是菱形，
+     再和曼哈顿项取大值把它削成六边形 —— 那就是碎石的真实轮廓。
+     只有 18% 的格心长石子，否则会变成密集马赛克。小骨料同一套做法，格子更密、只用两色。 */
+  3: (u, v, P, C, o) => {
+    const fr = t => t - Math.floor(t);
+    const n1 = vnoise(u * 260, v * 260, 260, 260, o.hs);
+    const n2 = fbm(u * 4, v * 4, 4, 4, 3, o.hs);
+    const K = (.95 + .1 * n1) * (.97 + .06 * n2);
+    for (let ch = 0; ch < 3; ch++) o.c[ch] = C[0][ch] * K;
+
+    worley(u * 8, v * 8, 8, .9, o.hs);
+    const w = WO.w, a = w * 6.2831853, ca = Math.cos(a), sa = Math.sin(a);
+    const qx = ca * WO.x + sa * WO.y, qy = -sa * WO.x + ca * WO.y;
+    const ex = .16 + fr(w * 7.31) * .2, ey = .11 + fr(w * 3.17) * .2;
+    let sd = Math.max(Math.abs(qx) / ex, Math.abs(qy) / ey);
+    sd = Math.max(sd, (Math.abs(qx) + Math.abs(qy)) / (ex + ey) * 1.25);
+    const chip = (1 - sstep(.93, 1, sd)) * (fr(w * 5.13) >= .18 ? 1 : 0);
+    const pk = fr(w * 11.7);
+    const cc = (pk < .34 ? C[1] : pk < .67 ? C[2] : C[3]);
+    const kc = .82 + .36 * fr(w * 19.3);
+    for (let ch = 0; ch < 3; ch++) o.c[ch] += (cc[ch] * kc - o.c[ch]) * chip;
+
+    worley(u * 24 + .5, v * 24 + .5, 24, 1, o.hs);
+    const w2 = WO.w;
+    const chip2 = (1 - sstep(.13, .17, WO.f1)) * (w2 >= .45 ? 1 : 0);
+    const pk2 = fr(w2 * 9.7);
+    const cc2 = (pk2 < .5 ? C[1] : pk2 < .8 ? C[3] : C[2]);
+    const kc2 = .85 + .3 * fr(w2 * 3.3);
+    for (let ch = 0; ch < 3; ch++) o.c[ch] += (cc2[ch] * kc2 - o.c[ch]) * chip2;
+
+    o.r = .22 + chip * .04;
+    o.h = -chip * .05 - chip2 * .03;
+  },
+
+  /* 4 洞石。原版是"v 方向 12 格 fbm 当横条 + 7×36 扁格 Worley 当孔"，
+     两样都太规整：层理像尺子画的、等距等厚；孔大小一致、间距均匀 ——
+     512² 铺一块 1.2m 的料（一像素 2.3mm），放大看就是撒了一把芝麻。
+
+     真实洞石是"一层一层叠沉积出来的"：一块料上能数出 20~40 层，层界起伏、
+     有的层厚有的层薄、薄的会尖灭，每层色调略有差别；孔则是顺着层理撕开的细缝，
+     稀疏、长短不一、成串出现。照这个结构重写，关键一步是用"离散层"而不是一条连续 fbm：
+
+       ① 层号 f = 扭曲后的纵坐标 × N，取 floor 得到"第几层"。层内是同一个色调，
+          层界处才过渡到下一层 —— 所以每层是"一块一块"的，而不是一条渐变。
+          这跟连续 fbm 的区别就是：前者像沉积岩，后者像水彩晕开。
+       ② 层号被一层噪声推着走（wq）：层界起伏，层厚因此忽厚忽薄，还会分叉、尖灭。
+       ③ 层界压一条细暗缝（seam），每层给一点随机高度（tA），层与层之间就有了"台阶"。
+       ④ 大尺度上再用一层低频噪声（lamS）把相邻几层归成一组，免得每层各说各话。
+       ⑤ 孔不用 Worley：一格一孔，抖到 1.0 孔距还是近似等距，近看就是一排排点。
+          改用各向异性 fbm 的高值岛 —— u 方向频率压到 v 的四分之一，岛就横向拉长
+          成虫孔；峰聚散不均，孔的疏密、长短、大小天然就有差别；再被密度场掐成一片一片。
+          少数孔用方解石填成浅色（"白孔"），这是洞石不像人造砖的关键之一。
+
+     全部噪声周期都是整数（层号的周期是 N），平铺接缝处依然连续。 */
+  4: (u, v, P, C, o) => {
+    const hs = o.hs;
+    const N = 30;                                                // 一块料 30 层，层厚 4cm
+
+    /* 域扭曲：沉积层一段平、一段起褶（v+1 时 fbm 值不变 → 平铺不破） */
+    const warp = fbm(u * 4 + .11, v * 4 + .23, 4, 4, 5, hs);
+    const vw = v + (warp - .5) * .11;
+    const patch = fbm(u * 2 + .5, v * 2 + .5, 2, 2, 2, hs);      // 大块斑驳
+
+    /* ① 离散层：层内一个色调，层界处过渡；wq 把层界推得起伏、把层厚捏得厚薄不均 */
+    const wq = fbm(u * 5 + .61, v * 5 + .27, 5, 5, 2, hs);
+    const lamS = fbm(u * 2 + .07, vw * 8, 2, 8, 2, hs);          // 相邻几层归成一组
+    /* 两级扭曲：低频决定"这一片层往哪鼓"，高频把层界啃出细碎的锯齿 ——
+       只有低频的话，每层都是同一波长的正弦，远看就是一条条重复的波浪。 */
+    const wq2 = fbm(u * 13 + .17, v * 13 + .53, 13, 13, 2, hs);
+    const f = vw * N + (wq - .5) * 1.6 + (wq2 - .5) * .55;
+    const id = Math.floor(f), fr = f - id;
+    const tA = hs(pmod(id, N) + 1, 91), tB = hs(pmod(id + 1, N) + 1, 91);
+    const lamD = tA + (tB - tA) * sstep(.88, 1.0, fr);
+    let tL = lamS * .35 + lamD * 1.0 - .12;
+    tL = tL < 0 ? 0 : tL > 1 ? 1 : tL;
+    /* 层理的"强弱"再被一层低频场调制：一块料上总有大片几乎不分层的地方，
+       和层理特别清楚的地方。没有这一层，每层都同样明显 —— 远看就是灯芯绒。 */
+    const ctl = .30 + 1.15 * sstep(.22, .78, fbm(u * 2 + .83, v * 2 + .31, 2, 2, 2, hs));
+    tL = .5 + (tL - .5) * ctl;
+    const seam = (1 - sstep(0, .05, Math.min(fr, 1 - fr))) * .20 * ctl;
+    const lam = .5 + (tL - .5) * (1 + .5 * patch);
+
+    /* ② 孔：各向异性 fbm 的高值岛，横向压扁成虫孔；gL 让孔成片成串而不是均匀铺开 */
+    const warpV = (fbm(u * 3 + .61, v * 3 + .27, 3, 3, 3, hs) - .5) * .30;
+    const rag = (vnoise(u * 64 + .5, v * 64 + .5, 64, 64, hs) - .5) * .022;
+    const gat = fbm(u * 5 + .43, v * 5 + .89, 5, 5, 2, hs);      // 孔的疏密：中尺度成片
+    const gL = sstep(.34, .84, gat) * .85 + .15;
+    const thB = .715 - .04 * patch;
+    /* hu 把"同一列上的缝"横向错开：不放这一下，虫孔会在竖直方向排成一串一串的柱。 */
+    const hu = (vnoise(u * 40 + .7, v * 40 + .2, 40, 40, hs) - .5) * .05;
+    const wb = fbm((u + hu) * 52 + .13, (v + warpV) * 208, 52, 208, 4, hs) + rag;
+    const core = sstep(thB, thB + .05, wb) * gL;                 // 孔底
+    const haloW = Math.max(0, sstep(thB - .026, thB + .004, wb) - core) * gL;  // 孔周斜壁
+    const fill = sstep(.64, .78, fbm(u * 9 + .81, (v + warpV) * 27 + .13, 9, 27, 2, hs)) * (core > .5 ? 1 : 0);
+
+    /* ③ 细颗粒 + 横向纤维：整面不再是"两种颜色之间的均匀渐变" */
+    const g1 = vnoise(u * 140 + .17, v * 140, 140, 140, hs);
+    const g2 = vnoise(u * 46 + .61, v * 46, 46, 46, hs);
+    const fb = vnoise(u * 70 + .33, v * 420 + .51, 70, 420, hs) - .5;   // 压扁的小格 → 横向丝缕
+    const mot = (.965 + .075 * patch + .05 * (warp - .5)) * (.97 + .05 * g2) * (.99 + .02 * g1) * (1 + .04 * fb);
+
+    const dk = core * (1 - fill), wt = core * fill;
+    for (let ch = 0; ch < 3; ch++) {
+      let c = (C[1][ch] + (C[2][ch] - C[1][ch]) * tL) * mot * (1 - seam * .30);
+      c += (C[2][ch] * 1.02 - c) * (haloW * .20);
+      c += (C[2][ch] * 1.04 - c) * (wt * .80);
+      c += (C[1][ch] * .14 * (ch === 0 ? 1.25 : ch === 1 ? 1.0 : .8) - c) * (dk * .82);
+      o.c[ch] = c;
+    }
+    o.r = .44 + g1 * .10 + g2 * .06 + (dk + haloW) * .26 - wt * .10 + (tA - .5) * .07;
+    o.h = lam * .26 + (tA - .5) * .05 + g1 * .04 + fb * .03 - dk * 1.0 - haloW * .05;
+  },
+
+  /* 5 大理石：正弦族的等值线当纹路 —— |sin(...)| 接近 0 的地方就是一条线，
+     用 1-smoothstep(0,.07,v) 取它，得到宽度可控的细脉。两层纹（主脉 + 45° 副脉），
+     副脉乘 0.7 且更细（.035）。第三色只在低频团块偏亮的地方透出来，像金色絮状矿脉。 */
+  5: (u, v, P, C, o) => {
+    const t = fbm(u * 3, v * 3, 3, 3, 6, o.hs);
+    const v1 = Math.abs(Math.sin((u * 2 + v) * 6.2831853 + t * 9));
+    const vein = 1 - sstep(0, .07, v1);
+    const t2 = fbm(u * 5 + .7, v * 5 + .7, 5, 5, 4, o.hs);
+    const v2 = Math.abs(Math.sin((u * 3 - v * 2) * 6.2831853 + t2 * 8));
+    const vein2 = (1 - sstep(0, .035, v2)) * .7;
+    const k = .96 + .06 * fbm(u * 7, v * 7, 7, 7, 3, o.hs);
+    const m1 = Math.min(1, vein * .75 + vein2 * .45);
+    const m2 = vein * .3 * sstep(.45, .7, t);
+    for (let ch = 0; ch < 3; ch++) {
+      const c = C[0][ch] * k + (C[1][ch] - C[0][ch] * k) * m1;
+      o.c[ch] = c + (C[2][ch] - c) * m2;
+    }
+    o.r = .12 + vein * .06;
+    o.h = -vein * .04;
+  },
+
+  /* 6 板岩：纵向拉长（x:3 / y:9）的分形当"劈裂面"，ridge 把中值附近提亮成棱，
+     所以它读起来是一片片带棱的岩板，而不是均匀噪点。 */
+  6: (u, v, P, C, o) => {
+    const s = fbm(u * 3, v * 9, 3, 9, 7, o.hs);
+    const ridge = 1 - Math.abs(s - .5) * 2;
+    const n = vnoise(u * 90, v * 90, 90, 90, o.hs);
+    const m = ridge * .45 + n * .25;
+    for (let ch = 0; ch < 3; ch++) o.c[ch] = C[0][ch] + (C[1][ch] - C[0][ch]) * m;
+    o.r = .72 - ridge * .1;
+    o.h = s * .8;
+  },
+
+  /* ---- 织物（k=7..12，外加我补的 13 短绒）---- */
+  /* 7 亚麻：经纬两向的正弦脊线 + 交替压着。用 sin(π f) 的"半波形"当纱线截面，
+     再用 mod(i.x+i.y,2) 决定这一格是经压纬还是纬压经。
+     注意他这里不是方波，而是两条正弦交替 —— 所以在格边界上是连续的，
+     不会出现我上一版那种硬台阶。 */
+  7: (u, v, P, C, o) => {
+    const N = P[0] || 90;
+    const qx = u * N, qy = v * N;
+    const ix = Math.floor(qx), iy = Math.floor(qy);
+    const fx = qx - ix, fy = qy - iy;
+    const slX = vnoise(u * 8, qy, 8, N, o.hs);
+    const slY = vnoise(qx, v * 8, N, 8, o.hs);
+    const over = pmod(ix + iy, 2) >= 0.5;
+    const th = over
+      ? Math.sin(fx * Math.PI) * (0.75 + 0.5 * slY)
+      : Math.sin(fy * Math.PI) * (0.75 + 0.5 * slX);
+    const t = Math.min(1, Math.max(0, th * 0.6 + (over ? slY : slX) * 0.4));
+    const w = 0.96 + 0.08 * fbm(u * 3, v * 3, 3, 3, 3, o.hs);
+    for (let ch = 0; ch < 3; ch++) {
+      const c = C[1][ch] + (C[2][ch] - C[1][ch]) * t;
+      o.c[ch] = (c + (C[0][ch] - c) * 0.45) * w;
+    }
+    o.r = 0.9; o.h = th;
+  },
+
+  /* 8 圈绒：两层 Worley 圆顶 + 套在外面的一环。环是关键 ——
+     有环才像"线圈"，没环就只是一堆鼓包。 */
+  8: (u, v, P, C, o) => {
+    worley(u * 34, v * 34, 34, 1, o.hs);
+    const f1a = WO.f1, wa = WO.w;
+    worley(u * 34 + 0.5, v * 34 + 0.31, 34, 1, o.hs);
+    const f1b = WO.f1;
+    const la = 1 - sstep(0, 0.6, f1a);
+    const lb = 1 - sstep(0, 0.55, f1b);
+    const ring = sstep(0.12, 0.22, f1a) * (1 - sstep(0.28, 0.42, f1a));
+    const h = Math.max(Math.max(la * 0.75, lb * 0.7), ring * 0.9);
+    const kk = 0.95 + 0.1 * wa;
+    for (let ch = 0; ch < 3; ch++) {
+      o.c[ch] = ((C[1][ch] + (C[2][ch] - C[1][ch]) * h) * 0.5 + C[0][ch] * 0.5) * kk;
+    }
+    o.r = 0.95; o.h = h;
+  },
+
+  /* 9 丝绒：只有低频团块 + 极细的一层绒毛噪声，没有编织结构 ——
+     所以它靠 sheen 吃饭（丝绒取 sheen=1，是全场最高）。 */
+  9: (u, v, P, C, o) => {
+    const cr = fbm(u * 3, v * 4, 3, 4, 6, o.hs);
+    const fine = vnoise(u * 300, v * 300, 300, 300, o.hs);
+    const t = 0.5 + 0.5 * cr;
+    const k = 0.97 + 0.06 * fine;
+    for (let ch = 0; ch < 3; ch++) o.c[ch] = (C[1][ch] + (C[0][ch] - C[1][ch]) * t) * k;
+    o.r = 0.6; o.h = cr * 0.3 + fine * 0.08;
+  },
+
+  /* 10 皮革：Worley 的 f2-f1 差值勾出细胞状裂纹（值越小越接近中垂线），
+     再用低频斑块做皮面本身的色差。 */
+  10: (u, v, P, C, o) => {
+    worley(u * 26, v * 26, 26, 1, o.hs);
+    const crease = 1 - sstep(0, 0.09, WO.f2 - WO.f1);
+    const pat = fbm(u * 4, v * 4, 4, 4, 5, o.hs);
+    for (let ch = 0; ch < 3; ch++) {
+      const c = C[0][ch] + (C[2][ch] - C[0][ch]) * pat * 0.45;
+      o.c[ch] = c + (C[1][ch] - c) * crease * 0.55;
+    }
+    o.r = 0.46 + crease * 0.14 - pat * 0.08;
+    o.h = -crease * 0.7 + (1 - WO.w) * 0.15;
+  },
+
+  /* 11 针织：两个旋转 30° 的椭圆当"针脚"，重叠取最大；再用
+     sin(y*46) 在针脚上拉出罗纹的横条。这层 tw 是针织唯一的结构细节。 */
+  11: (u, v, P, C, o) => {
+    const px = P[0] || 9, py = P[1] || 13;
+    const qx = u * px, qy = v * py;
+    const ix = Math.floor(qx), iy = Math.floor(qy);
+    const fx = qx - ix - 0.27, fy = qy - iy - 0.55;
+    const fx2 = fx - 0.46, fy2 = fy;             // 第二针：(0.73,0.55) 相对 (0.27,0.55)
+    const ax = 0.866 * fx - 0.5 * fy, ay = 0.5 * fx + 0.866 * fy;
+    const bx = 0.866 * fx2 + 0.5 * fy2, by = -0.5 * fx2 + 0.866 * fy2;
+    const la = 1 - sstep(0.45, 1, Math.hypot(ax * 3.3, ay * 1.3));
+    const lb = 1 - sstep(0.45, 1, Math.hypot(bx * 3.3, by * 1.3));
+    const tw = 0.86 + 0.14 * Math.sin((la > lb ? ay : by) * 46);
+    const h = Math.max(la, lb) * tw;
+    const ran = o.hs(pmod(ix, px), pmod(iy, py));
+    const k = 0.93 + 0.14 * ran;
+    for (let ch = 0; ch < 3; ch++) {
+      const c = C[1][ch] + (C[2][ch] - C[1][ch]) * h;
+      o.c[ch] = (c + (C[0][ch] - c) * 0.4) * k;
+    }
+    o.r = 0.97; o.h = h;
+  },
+
+  /* 12 毛毡：没有结构，就是粗细两层噪声压出来的绒。高度几乎全平，
+     全靠颜色和粗糙度表现，所以它 bump 只有 0.7。 */
+  12: (u, v, P, C, o) => {
+    const n1 = fbm(u * 12, v * 12, 12, 12, 6, o.hs);
+    const n2 = vnoise(u * 420, v * 420, 420, 420, o.hs);
+    const t = 0.55 + 0.45 * n1;
+    const k = 0.95 + 0.1 * n2;
+    for (let ch = 0; ch < 3; ch++) o.c[ch] = (C[1][ch] + (C[0][ch] - C[1][ch]) * t) * k;
+    o.r = 1; o.h = n1 * 0.3 + n2 * 0.15;
+  },
+
+  /* 13 短绒地毯：Worley 的每个格心长成一簇绒头（起鼓 + 中心偏亮），
+     再叠一层中频"疏密"和一层极细的纤维，得到剪绒毯那种毛茸茸的绒面。
+     刻意**不做任何长周期条带** —— 条纹 / 棋盘属于"纹理"那一层，
+     材质只回答"这是一块短绒毯"。两层都带条纹的话，叠在一起就糊了。 */
+  13: (u, v, P, C, o) => {
+    const N = P[0] || 96;
+    worley(u * N, v * N, N, .9, o.hs);
+    const f1 = WO.f1, w = WO.w;
+    const tuft = 1 - sstep(0.10, 0.86, f1);              // 一簇绒头的圆顶
+    const clump = fbm(u * 14, v * 14, 14, 14, 3, o.hs);  // 一丛一丛的疏密
+    const fibre = vnoise(u * 460, v * 460, 460, 460, o.hs);
+    const t = Math.min(1, tuft * 0.5 + clump * 0.32 + fibre * 0.18);
+    const k = 0.96 + 0.08 * w;
+    for (let ch = 0; ch < 3; ch++) {
+      const c = C[1][ch] + (C[2][ch] - C[1][ch]) * t;
+      o.c[ch] = (c + (C[0][ch] - c) * 0.42) * k;
+    }
+    o.r = 0.97 - fibre * 0.05;
+    o.h = tuft * 0.62 + clump * 0.16 + fibre * 0.22;
+  },
+
+  /* 14 石灰洗墙面（k=14）。和纯色漆完全是两回事：
+     关键在那两个斜向矩阵 —— 它们把噪声沿某个方向拉长，画面上就出现
+     一道道带流挂感的竖向斑驳，而不是均匀的砂面。
+       q1 = (6x+2y, -4x+12y)  → 沿 (2,12) 方向拉长，最接近重力方向
+       q2 = (-3x+6y,  8x+4y)  → 反方向斜切，把斑块的边打碎
+     权重 .5/.3/.2 送进 smoothstep(.25,.75) 才切出"斑块"而不是"渐变"。
+     颜色在 C1→C2 之间过渡，再拉回 30% C0 底色，所以两块不是生硬拼接。
+
+     **为什么旋转了还能平铺**：fbm 每层 px 与 per 同步翻倍，条件化简成
+     "Δ 能被初始 per 整除"。q1 在 u+1 时增量 (6,-4)×(2,4)=(12,-16)，
+     12%2=0、-16%4=0；q2 增量 (-3,8)×(3,4)=(-9,32)，-9%3=0、32%4=0。
+     矩阵元素和 per 同乘一个系数时这个关系恒成立（6f/(2f)=3 等），
+     所以频率整体缩放不会破坏平铺 —— 但缩放会改变观感，别乱动。
+
+     **频率必须留在他给的 1.0**（曾经乘 2 想压重复，是错的）：这一层在
+     2.2m 的块里是"1.1m 尺度的柔和流挂"；乘 2 之后同样的结构缩到 55cm，
+     不再是墙面的斑驳，而是变成墙纸一样的横向刷痕，远景连成一条条竖带。
+     要延长重复周期只能放大块（size），不能抬频率。 */
+  14: (u, v, P, C, o) => {
+    const hs = o.hs;
+    const big = fbm(u * 2, v * 2, 2, 2, 6, hs);
+    /* 先把坐标扭一下：没刷匀的石灰，斑块边缘不会是规整的圆 */
+    const wx = u + (fbm(u * 3 + .1, v * 3 + .1, 3, 3, 3, hs) - .5) * .2;
+    const wy = v + (fbm(u * 3 + .6, v * 3 + .6, 3, 3, 3, hs) - .5) * .2;
+    const s1 = fbm(6 * wx + 2 * wy, -4 * wx + 12 * wy, 2, 4, 6, hs);
+    const s2 = fbm(-3 * wx + 6 * wy, 8 * wx + 4 * wy, 3, 4, 5, hs);
+    /* 窗口 .25~.75、权重 .5/.3/.2、底色 30%，全按他给的值。
+       这套数出来的纹理只有 ±15 个灰阶 —— 正是"大面积看不出重复"的本钱，
+       之前把窗口收到 .36~.64 是在跟原始设计对着干。 */
+    const kk = sstep(.25, .75, big * .5 + s1 * .3 + s2 * .2);
+    for (let ch = 0; ch < 3; ch++) {
+      const c = C[1][ch] + (C[2][ch] - C[1][ch]) * kk;
+      o.c[ch] = c + (C[0][ch] - c) * .3;
+    }
+    o.r = .93;
+    o.h = s1 * .3 + big * .15;
+  },
+};
+
+/* 凹凸系数表（原值）。boucle/knit 最高，因为它们是"凸起型"织物；
+   石料里水磨石和大理石最低（.25 / .15）—— 这两样是磨光的，表面几乎不该有起伏。 */
+const BUMP = { 1: .8, 2: 1.1, 3: .25, 4: 1.2, 5: .15, 6: 1.5, 7: 1.6, 8: 2.4, 9: 0.5, 10: 1.3, 11: 2.6, 12: 0.7, 13: 1.1, 14: 0.8 };
+
+/* 生成一个材质的三张贴图。结果挂在 def.tex 上复用。 */
+function buildSurface(def) {
+  /* 洞石单独用 768²：一块料 1.2m，512² 一像素 2.3mm，缝会碎成抖动的点；
+     而 1024² 要逐像素跑十几层噪声，生成一次要两秒多，点材质要愣两秒。
+     768 正好压在"看不出来"和"不卡"的中间：一像素 1.56mm，生成约一秒。
+     （768 不是 2 的幂，平铺靠 WebGL2 的 NPOT + REPEAT，three r160 默认就是 WebGL2。） */
+  const S = def.k === 4 ? 768 : 512;
+  const hs = (x, y) => hash21(x, y, def.seed);
+  const C = def.c.map(h => { const c = new THREE.Color(h); return [c.r, c.g, c.b]; });
+  while (C.length < 4) C.push(C[C.length - 1]);
+  const P = def.p || [];
+  const surf = SURF[def.k];
+
+  const cvs = (n) => { const c = document.createElement('canvas'); c.width = c.height = n; return [c, c.getContext('2d')]; };
+  const [cc, cx] = cvs(S), [rc, rx] = cvs(S), [nc, nx] = cvs(S);
+  const ci = cx.createImageData(S, S), ri = rx.createImageData(S, S), ni = nx.createImageData(S, S);
+  const dC = ci.data, dR = ri.data, dN = ni.data;
+  const H = new Float32Array(S * S);
+  const o = { c: [0, 0, 0], r: 1, h: 0, hs };
+
+  for (let j = 0; j < S; j++) {
+    /* v 取 1-j/S：vUv 是"上=1"，canvas 第 0 行是"上"，flipY 之后正好对上。
+       针织的针脚有方向，这一行不能省。 */
+    const v = 1 - j / S;
+    for (let i = 0; i < S; i++) {
+      surf(i / S, v, P, C, o);
+      H[j * S + i] = o.h;
+      const p4 = (j * S + i) * 4;
+      for (let ch = 0; ch < 3; ch++) {
+        dC[p4 + ch] = Math.max(0, Math.min(1, lin2srgb(o.c[ch]))) * 255;
+        dR[p4 + ch] = Math.max(0.02, Math.min(1, o.r)) * 255;
+      }
+      dC[p4 + 3] = 255; dR[p4 + 3] = 255;
+    }
+  }
+  cx.putImageData(ci, 0, 0); rx.putImageData(ri, 0, 0);
+
+  /* 法线：前向差分 × uBump × S × 0.004（原始公式），
+     这里用中心差分跨 2 纹素，所以再乘 0.5 才是同一个量。 */
+  const K = (BUMP[def.k] || 1) * S * 0.004 * 0.5;
+  const Hw = (i, j) => H[(((j % S) + S) % S) * S + (((i % S) + S) % S)];
+  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+    const gx = Hw(i + 1, j) - Hw(i - 1, j);
+    const gy = Hw(i, j + 1) - Hw(i, j - 1);
+    const nX = -gx * K, nY = gy * K;
+    const L = Math.sqrt(nX * nX + nY * nY + 1);
+    const p4 = (j * S + i) * 4;
+    dN[p4] = (nX / L * 0.5 + 0.5) * 255;
+    dN[p4 + 1] = (nY / L * 0.5 + 0.5) * 255;
+    dN[p4 + 2] = (1 / L * 0.5 + 0.5) * 255;
+    dN[p4 + 3] = 255;
+  }
+  nx.putImageData(ni, 0, 0);
+
+  const wrap = (c, srgb) => {
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = 8;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  return { map: wrap(cc, true), roughnessMap: wrap(rc, false), normalMap: wrap(nc, false) };
+}
+
+/* ================= 材质目录（分类与参数均按样例表） =================
+   分类是 wood / stone / fabric / paint，每类下面按 id 挂具体材质。
+   fabric 这一支就是他 upholstery / accent / bedding / rug 四个槽位能选的全部布料。 */
+const CAT_NAME = { wood: '木', stone: '石', fabric: '织物', paint: '涂料' };
+
+/* 平铺次数 = 1 / size。着色器里是 st = vUv / size，而几何 UV 是按米给的，
+   所以 size 就是"一块贴图铺多少米"。
+   （他代码里另有一个 uScale = 0.8/max(size/0.2,1)，那是给 112×112 的材质缩略图
+   用的预览缩放，跟材质本身的平铺无关 —— 我一开始照它算，结果针织的针脚变成 17cm。） */
+const fabricRepeat = (size) => [1 / size[0], 1 / size[1]];
+
+const FABRICS = [
+  { id: 'linen',   name: '亚麻 Linen',    k: 7,  i: 10, seed: 10 * 13 + 3, c: ['#dcd3c3', '#b9ad98', '#ece5d8'], p: [90],     size: [.16, .16], sheen: .2 },
+  { id: 'boucle',  name: '圈绒 Bouclé',   k: 8,  i: 11, seed: 11 * 13 + 3, c: ['#ede7dc', '#c9bfae', '#fbf8f1'], p: [],       size: [.2, .2],   sheen: .25 },
+  { id: 'heather', name: '灰羊毛 Grey wool', k: 7, i: 12, seed: 12 * 13 + 3, c: ['#9c9fa4', '#7a7d82', '#b6b9bd'], p: [70],  size: [.2, .2],   sheen: .15 },
+  { id: 'knit',    name: '燕麦针织 Oat knit', k: 11, i: 13, seed: 13 * 13 + 3, c: ['#d9ccb5', '#b3a488', '#ece2cf'], p: [9, 13], size: [.5, .5], sheen: .1 },
+  { id: 'navy',    name: '藏青丝绒 Navy velvet', k: 9, i: 14, seed: 14 * 13 + 3, c: ['#223257', '#141d36'], p: [], size: [.6, .6], sheen: 1, sheenC: '#7f93c9' },
+  { id: 'ochre',   name: '赭黄丝绒 Ochre velvet', k: 9, i: 15, seed: 15 * 13 + 3, c: ['#c48d2f', '#8f5f14'], p: [], size: [.6, .6], sheen: 1, sheenC: '#ffd58a' },
+  { id: 'rust',    name: '锈红羊毛 Rust wool', k: 8, i: 16, seed: 16 * 13 + 3, c: ['#b5613d', '#8a4226', '#cd7a55'], p: [], size: [.22, .22], sheen: .2 },
+  { id: 'cognac',  name: '干邑皮革 Cognac leather', k: 10, i: 17, seed: 17 * 13 + 3, c: ['#9a5a31', '#5e3219', '#b8743f'], p: [], size: [.35, .35], sheen: .1, cc: .35 },
+  { id: 'charcoal', name: '炭灰毛毡 Charcoal felt', k: 12, i: 18, seed: 18 * 13 + 3, c: ['#3c3e43', '#2a2c30'], p: [], size: [.4, .4], sheen: .1 },
+].map(d => ({ ...d, cat: 'fabric', autoScale: true, repeat: fabricRepeat(d.size) }));
+
+/* ================= 石料（五种，颜色 / 尺寸 / 清漆均为原值） =================
+   size 是"一块料铺多少米"：混凝土 1.4、水磨石 .8、洞石 1.2、大理石 1.6、板岩 .9。
+   autoScale 交给下面的 repFor() 处理 —— 石料主要铺在几米到十几米的大平面上，
+   不能把 1/size 直接当 repeat（铺到 11.6m 的地板上会变成 16m 一块的巨板）。 */
+const STONE_PATCH = { macro: .18, macroScale: .4, detail: .1, detailScale: 26 };
+const STONES = [
+  { id: 'concrete',   name: '混凝土 Concrete',    k: 2, seed: 5 * 13 + 3,
+    c: ['#a8a6a1', '#8a8883', '#bdbbb5'], size: [1.4, 1.4] },
+  { id: 'terrazzo',   name: '水磨石 Terrazzo',    k: 3, seed: 6 * 13 + 3,
+    c: ['#e6dfd3', '#8f8a84', '#c26a48', '#3c3a37'], size: [.8, .8], cc: .55 },
+  { id: 'travertine', name: '洞石 Travertine',    k: 4, seed: 7 * 13 + 3,
+    c: ['#d9c6a6', '#b39c78', '#e7d8bd'], size: [1.2, 1.2], cc: .08 },
+  { id: 'marble',     name: '卡拉卡塔 Calacatta', k: 5, seed: 8 * 13 + 3,
+    c: ['#eeebe6', '#948f89', '#b8975e'], size: [1.6, 1.6], cc: .85 },
+  { id: 'slate',      name: '板岩 Slate',         k: 6, seed: 9 * 13 + 3,
+    c: ['#3b3f46', '#5b616b'], size: [.9, .9], cc: .05 },
+].map(d => ({ ...d, cat: 'stone', autoScale: true, patch: STONE_PATCH, repeat: fabricRepeat(d.size) }));
+
+/* ================= 木材（k=1，颜色 / 参数均为原值） =================
+   wood() 只做两件事：年轮 + 顺纹。
+     wv   = p.y*uP.x + 扭曲项 + 0.35*sin(p.x*2π + …)   ← 年轮沿 v 方向一圈圈走
+     ring = fract(wv)，uP.x 是"一块料上多少圈"，所以一块料 = uP.x 圈年轮
+     late = 环里的暗带（.45~.9），fig = 纵向 40 周期的顺纹细丝
+     por  = 纵向 520 周期的导管孔（阔叶材的射线），它同时是凹凸的主要来源
+   size 是**非等比**的 [1.6, .4]：一块料 1.6m 长 × 40cm 宽，也就是板长 × 板宽。
+   两轴 repeat 差 4 倍正是"木纹必须有方向"的来历 —— 所以木材质不能像石料那样
+   拿一个 size 铺满所有面，贴到长宽比不对的面上纹路会被拉宽或压窄。 */
+/* 木材的世界噪声：原始材质库没有这一层，但原始镜头都贴着地面，
+   1.6m 一块的木头重复二十几次也看不出来。我们这边 11.6m 的地板一铺，
+   中距离视线（1.5m 高看 3~5m 外）正好落在 mipmap 最糊的地方 ——
+   细年轮被平均成一片均匀色，只剩"一块塑料膜"。所以补一层低频大斑，
+   aspect 让细节沿 u 拉长（顺着木纹走，不能是圆斑，圆斑会像霉点）。 */
+const WOOD_PATCH = { macro: .22, macroScale: .55, detail: .16, detailScale: 30, aspect: [.2, 1, 1] };
+
+const WOODS = [
+  { id: 'oak',      name: '蜜色橡木 Honey oak',  k: 1, seed: 1 * 13 + 3,
+    c: ['#c99a62', '#93612e', '#6a431f'], p: [14, .9, .12, .46], size: [1.6, .4], cc: .30 },
+  { id: 'whiteoak', name: '白橡木 White oak',    k: 1, seed: 2 * 13 + 3,
+    c: ['#dcc7a4', '#b99a70', '#9b7b55'], p: [16, .8, .10, .50], size: [1.6, .4], cc: .22 },
+  { id: 'walnut',   name: '胡桃木 Walnut',       k: 1, seed: 3 * 13 + 3,
+    c: ['#7c5238', '#4c2e1d', '#2e1b10'], p: [12, 1.1, .14, .40], size: [1.6, .4], cc: .35 },
+  { id: 'smoked',   name: '烟熏橡木 Smoked oak', k: 1, seed: 4 * 13 + 3,
+    c: ['#57412f', '#33251a', '#1c140e'], p: [14, .9, .12, .44], size: [1.6, .4], cc: .32 },
+  { id: 'ash',      name: '黑梣木 Black ash',    k: 1, seed: 5 * 13 + 3,
+    c: ['#35302c', '#1d1a18', '#4a433c'], p: [18, .7, .18, .50], size: [1.6, .4], cc: .20 },
+].map(d => ({ ...d, cat: 'wood', autoScale: true, patch: WOOD_PATCH, repeat: fabricRepeat(d.size) }));
+
+/* ================= 场景原有的材质，也挂进同一张目录 =================
+   wood / stone / fabric 三支现在都是同一套程序化材质（k=1..13），
+   只有涂料和"深色木器"还是场景自带的做法：
+     · 墙面涂料 = 纯色 + 极轻颗粒（程序化生成的石灰洗太花，墙面一花就脏）
+     · 深色木器 = 纯色（柜子的侧板、抽屉内衬这类小面积用不上木纹）
+   地毯虽然名字里有"织"，材质确实是 13 号短绒 —— 归到织物才找得到。 */
+const ENV_INTENSITY = 0.7;
+
+const OWN = [
+  { id: 'darkwood', cat: 'wood', name: '深色木器 Dark wood', plain: '#6b4a30', patch: { macro: 0, macroScale: 1, detail: .20, detailScale: 26, aspect: [.2, 1, 1] } },
+  { id: 'plasterWarm', cat: 'paint', name: '暖墙面 Warm plaster', repeat: [1.4, 1.4],
+    factory: () => plaster('#cbb79a'), patch: { macro: .18, macroScale: 1, detail: .13, detailScale: 22 } },
+  { id: 'plasterCool', cat: 'paint', name: '冷墙面 Cool plaster', repeat: [1.4, 1.4],
+    factory: () => plaster('#b9b6ad'), patch: { macro: .18, macroScale: 1, detail: .13, detailScale: 22 } },
+  { id: 'plasterChalk', cat: 'paint', name: '白灰墙 Chalk', repeat: [1.4, 1.4],
+    factory: () => plaster('#ebe6dd'), patch: { macro: .18, macroScale: 1, detail: .13, detailScale: 22 } },
+  /* 石灰洗 / 陶土：k=14 算法，块从 2.2m 放大到 2.6m。
+     2.2m 是给 3~4m 的墙面挑的（重复不到两次）；我们四面墙是 11.6m，
+     2.2m 要重复 5.3 次。2.6m 把重复压到 4.5 次，同时 512² 还有 197 px/m，
+     近看不会糊 —— 0.55m 一块那种"贴图感"就是这么来的。
+     宏观层（uMacro）比其它涂料轻：它自己的 big 已经在做同一件事，
+     两层的频率又接近，叠满就真的是"脏墙"了。 */
+  { id: 'limewash', cat: 'paint', name: '砂色石灰洗 Sand limewash', k: 14, seed: 22 * 13 + 3,
+    autoScale: true, c: ['#d4bf9e', '#bfa681', '#e3d2b6'], p: [], size: [2.6, 2.6],
+    repeat: fabricRepeat([2.6, 2.6]), patch: { macro: .10, macroScale: .8, detail: .12, detailScale: 24 } },
+  { id: 'clay', cat: 'paint', name: '陶土 Clay', k: 14, seed: 23 * 13 + 3,
+    autoScale: true, c: ['#b97a5a', '#9e6245', '#c98d6d'], p: [], size: [2.6, 2.6],
+    repeat: fabricRepeat([2.6, 2.6]), patch: { macro: .10, macroScale: .8, detail: .12, detailScale: 24 } },
+  /* 地毯走 13 号短绒材质，条带全部交给"纹理"那层。
+     repeat 取 [4.6, 3.2]，正好对上场景里 4.6×3.2 的毯面 —— 一个 tile 铺 1m，
+     96 个绒簇/格 → 绒头约 1cm，最细那层纤维约 2mm，是羊毛毯的真实尺度。
+     u/v 两轴的 repeat 必须按毯面长宽比给，否则绒头会被拉成椭圆。 */
+  { id: 'rug', cat: 'fabric', name: '织物地毯 Rug', k: 13, seed: 21 * 13 + 3,
+    c: ['#b9ab96', '#93856f', '#d8cdb9'], p: [96], size: [.22, .22],
+    repeat: [4.6, 3.2], sheen: .18, pat: 'rugEdge',
+    patch: { macro: .16, macroScale: .5, detail: .12, detailScale: 85 } },
+];
+
+const CAT = { wood: WOODS.slice(), stone: STONES.slice(), fabric: FABRICS.slice(), paint: [] };
+[...OWN].forEach(d => { d.repeat = d.repeat || [1, 1]; CAT[d.cat].push(d); });
+const MAT_BY_ID = {};
+for (const cat in CAT) for (const d of CAT[cat]) MAT_BY_ID[d.id] = d;
+
+/* 贴图按需生成 + 缓存。第一次选中某个布料时会卡 0.3~1 秒，之后都是复用。 */
+function defTex(def) {
+  if (def.tex) return def.tex;
+  def.tex = def.factory ? def.factory() : buildSurface(def);
+  return def.tex;
+}
+
+/* ================= 一块料铺多少米：从几何里量，别猜 =================
+   目标：尺度 1.0× 时，同一材质铺在**任何**表面上都是同一格米数（混凝土 1.4m、
+   亚麻 16cm），跟这块面有多大、宽高比多少无关。
+
+   贴图一格铺多少米 = (UV 走 1.0 对应多少米) / repeat，所以只要
+   repeat = 每单位 UV 的米数 / size，一格就恒等于 size。
+   麻烦全在"每单位 UV 对应多少米"这一步：项目里混着三套 uv 约定 ——
+     · pillowBox / bevelBox / 花盆：uv 本身就是米
+     · PlaneGeometry / BoxGeometry：每个面各自 0~1
+     · 四面墙：按整面墙 11.6m 归一化，但每块只是墙的一段
+   按包围盒去猜（旧做法）只有第一种和"整面朝一个方向的正方形平面"能对上：
+   实测混凝土在场景里从 0.62m 一格到 8m 一格，差 13 倍。
+
+   改成直接从三角形量 |∂P/∂u| 和 |∂P/∂v|，取**面积加权的中位数**。这个量对三套约定
+   都成立，量一次存到物体上，之后算 repeat / 图案尺寸都读它。
+   用中位数而不是平均：盒子六个面尺寸悬殊（左墙 9.6×3.6×0.24），平均值会把
+   端面和小边混进来，9.6m 那一面被拉成 8.8m、格子大 9%；中位数直接锁在主面上。
+   成本：22902 个顶点全量扫一遍约 0.5ms，而且只在真用到时才算。 */
+function uvScale(o) {
+  if (o.uvM) return o.uvM;
+  const us = [], vs = [];
+  const acc = (g) => {
+    const pos = g.attributes.position, ua = g.attributes.uv;
+    if (!pos || !ua) return;
+    for (let i = 0; i + 2 < pos.count; i += 3) {
+      const x0 = pos.getX(i), y0 = pos.getY(i), z0 = pos.getZ(i);
+      const e1x = pos.getX(i + 1) - x0, e1y = pos.getY(i + 1) - y0, e1z = pos.getZ(i + 1) - z0;
+      const e2x = pos.getX(i + 2) - x0, e2y = pos.getY(i + 2) - y0, e2z = pos.getZ(i + 2) - z0;
+      const du1 = ua.getX(i + 1) - ua.getX(i), dv1 = ua.getY(i + 1) - ua.getY(i);
+      const du2 = ua.getX(i + 2) - ua.getX(i), dv2 = ua.getY(i + 2) - ua.getY(i);
+      const det = du1 * dv2 - du2 * dv1;
+      const cx = e1y * e2z - e1z * e2y, cy = e1z * e2x - e1x * e2z, cz = e1x * e2y - e1y * e2x;
+      const area = 0.5 * Math.hypot(cx, cy, cz);
+      /* uv 在两轴上都退化（一条线/一个点）的三角形没有信息，跳过，免得除出天文数字 */
+      if (!(Math.abs(det) > 1e-12) || !(area > 1e-12)) continue;
+      /* 解 p = pu·du + pv·dv，pu / pv 就是 ∂P/∂u、∂P/∂v */
+      const ax = (e1x * dv2 - e2x * dv1) / det, ay = (e1y * dv2 - e2y * dv1) / det, az = (e1z * dv2 - e2z * dv1) / det;
+      const bx = (du1 * e2x - du2 * e1x) / det, by = (du1 * e2y - du2 * e1y) / det, bz = (du1 * e2z - du2 * e1z) / det;
+      us.push([Math.hypot(ax, ay, az), area]);
+      vs.push([Math.hypot(bx, by, bz), area]);
+    }
+  };
+  if (o.mesh) acc(o.mesh.geometry);
+  else for (const g of o.parts) acc(g);
+  const wmed = (arr) => {
+    if (!arr.length) return 1;
+    arr.sort((p, q) => p[0] - q[0]);
+    let tot = 0;
+    for (const a of arr) tot += a[1];
+    let run = 0;
+    for (const a of arr) { run += a[1]; if (run >= tot * 0.5) return a[0]; }
+    return arr[arr.length - 1][0];
+  };
+  o.uvM = [Math.max(wmed(us), 1e-4), Math.max(wmed(vs), 1e-4)];
+  return o.uvM;
+}
+
+/* repeat = 每单位 UV 的米数 / 一格米数 → 一格永远是 size 米。
+   没有 size 的材质（整张地板图、墙漆、地毯）维持原来的 repeat，它们本来就是
+   "一整面铺一张"的设计，换算成米反而会把内容缩到底噪里去。 */
+function repFor(def, o) {
+  const sz = def.size;
+  if (!def.autoScale || !sz || !o) return def.repeat;
+  const m = uvScale(o);
+  return [m[0] / sz[0], m[1] / sz[1]];
+}
+
+/* 地毯在地板上的那块矩形（米）。场景里毯子是静态的，所以写死一份常量，
+   比让材质去反查地毯的包围盒省事，也不会因为合批后包围盒变成整间房而失效。
+   改地毯位置/尺寸时这里要一起改。 */
+const RUG = { cx: -1.2, cz: 2.1, hx: 2.3, hz: 1.6 };
+
+/* 一个材质 = 三张贴图 + 参数。贴图默认共享，只有改了尺度才 clone 一份
+   （repeat 是贴图属性，不 clone 会连累所有用同一材质的物体）。 */
+function makeMat(def, over, o) {
+  const P = Object.assign({
+    scale: 1, bump: 1, rough: 1,
+    sheen: def.sheen || 0, sheenRough: 0.5, clearcoat: def.cc || 0,
+    pat: def.pat || 'none', patO: null,
+  }, over || {});
+
+  const setup = { metalness: 0, roughness: P.rough, envMapIntensity: ENV_INTENSITY };
+  let own = null;
+  const rep = repFor(def, o);
+  if (def.plain) setup.color = def.plain;
+  else {
+    const t = defTex(def);
+    setup.map = t.map; setup.roughnessMap = t.roughnessMap; setup.normalMap = t.normalMap;
+    setup.normalScale = new THREE.Vector2(P.bump, P.bump);
+    /* rep 是按这个物体的尺寸算出来的（石料），或者尺度被调过 —— 都不能再共用那张贴图。
+       同一件材料铺到地板上是 1.4m 一块，铺到茶几上还是 1.4m 一块 ——
+       repeat 是贴图的属性，共用一张就会被最后改的那个物体决定。 */
+    if (rep[0] !== def.repeat[0] || rep[1] !== def.repeat[1] || P.scale !== 1) {
+      own = {};
+      for (const k of ['map', 'roughnessMap', 'normalMap']) {
+        own[k] = t[k].clone(); own[k].needsUpdate = true; setup[k] = own[k];
+      }
+    }
+  }
+
+  const m = new THREE.MeshPhysicalMaterial(setup);
+  m.sheen = P.sheen;
+  m.sheenColor = new THREE.Color(def.sheenC || '#ffffff');
+  m.sheenRoughness = P.sheenRough;
+  if (P.clearcoat > 0) { m.clearcoat = P.clearcoat; m.clearcoatRoughness = 0.3; }
+  m.userData.def = def; m.userData.p = P;
+  if (own) m.userData.ownTex = own;
+  /* 记住这个物体的"一格料"是多少，后面滑尺度时以它为基准乘 */
+  m.userData.rep = rep;
+  if (!def.plain) for (const k of ['map', 'roughnessMap', 'normalMap']) m[k].repeat.set(rep[0] * P.scale, rep[1] * P.scale);
+  if (def.patch) patchSurface(m, def.patch);
+  /* 图案这一层对所有材质都挂上（即使当前是"无"）：
+     这样之后从下拉里选纹理时不需要重新编译着色器，只换一张贴图。 */
+  attachPattern(m);
+  setPattern(m, P.pat, P.patO, o);
+  return m;
+}
+
+/* 把三张贴图 clone 成这个物体专属的一份（repeat 只作用在它身上） */
+function ownTexOf(mat) {
+  if (mat.userData.ownTex) return mat.userData.ownTex;
+  const t = defTex(mat.userData.def);
+  const own = { map: t.map.clone(), roughnessMap: t.roughnessMap.clone(), normalMap: t.normalMap.clone() };
+  for (const k in own) { own[k].needsUpdate = true; mat[k] = own[k]; }
+  mat.userData.ownTex = own;
+  return own;
+}
+
+/* 改尺度：第一次改的时候把三张贴图各自 clone 一份，让 repeat 只作用于这个物体 */
+function setMatScale(mat, m) {
+  const own = ownTexOf(mat);
+  const r = mat.userData.rep || mat.userData.def.repeat;
+  for (const k in own) own[k].repeat.set(r[0] * m, r[1] * m);
+  /* 贴图 repeat 变了，"格内随机转向"的换算系数也得跟着变，否则转角会对不上格边 */
+  const u = mat.userData.patU;
+  if (u) u.uTexRep.value.set(r[0] * m, r[1] * m);
+}
+
+/* ================= 表面纹理（材质面板的第三级）=================
+   材质回答"这块料是什么"（亚麻 / 圈绒 / 橡木），
+   纹理回答"这块料怎么拼"（整张毯的棋盘加围边、地板板条缝、方砖十字缝）。
+
+   实现是一层乘性图案：贴图中性值 128，着色器里 ×2 之后 1.0 = 原样。
+   坐标用几何自带的 uv —— 地板和地毯都是 PlaneGeometry，uv 正好 0~1，
+   所以图案天然整块铺满一个面一次，围边才会落在毯子真正的边上，而不是在中间。
+   盒子类的每个面也各铺一次，正好符合"每块板各自拼接"的直觉。
+
+   为什么不把图案画进材质贴图：材质贴图的 repeat 是 1/size（一块铺多少米），
+   而图案必须整块铺一次，两者的重复次数不同，只能分成两张贴图。
+   另一条更硬的理由：一张图案只能有一个主人。地毯的条纹要是既烘在材质里、
+   又画在纹理层，两套不同周期的条带叠在一起就会"重"——所以材质那层只留毛感，
+   所有条带 / 格子 / 缝都归这里。 */
+const PATS = [
+  { id: 'none',      name: '无（只用材质本身）' },
+  { id: 'rugEdge',   name: '地毯 · 方格围边' },
+  { id: 'rugStripe', name: '条纹 Stripe' },
+  { id: 'plank',     name: '地板 · 板条拼缝' },
+  { id: 'tile',      name: '地板 · 方形拼缝' },
+];
+const PAT_BY_ID = {};
+PATS.forEach(p => { PAT_BY_ID[p.id] = p; });
+
+/* 纹理分两类，因为它们的精度要求差一个数量级：
+
+   · 贴图型（地毯）：整面只铺一次，围边必须落在毯子真正的边上。512² 足够。
+   · 网格型（地板）：一块 11.6m 的地板如果铺一张 512² 的图，一个像素就是 2.3cm——
+     6mm 的板缝只有 0.26 个像素，画不出来。所以板条 + 缝改在片元着色器里逐像素算：
+     缝宽是物理量（米），跟贴图分辨率无关；远处靠 fwidth 自适应做覆盖率，
+     比 mipmap 更准，也不会闪。
+
+   顺带把"缝"做成真正的凹槽（高度场 + 法线 + 粗糙度），而不是单纯压暗——
+   木地板材质自带的缝之所以"真"，就是因为它同时改了高度图和粗糙度图。
+   只压亮度的话，缝在掠射光下依旧是平的。 */
+const PAT_DEF = {
+  rugEdge:   { cols: 4, rows: 3, amt: .13, border: .055 },
+  /* 条纹改成按米算（band = 条带宽，米），不再用"整面铺 N 条"。
+     0.33m 约等于原来 4.6m 毯面上 14 条的观感，毯子看起来没变。 */
+  rugStripe: { band: .33, amt: .17 },
+  /* 网格型：len/wid/seam 全是米（真实尺寸），其余是 0~1 的比例。
+     len 是板长（沿纹理 u），wid 是板宽（沿纹理 v）。 */
+  /* rot4 = 每格随机转向（只对正方形格，转 90° 尺寸才守恒）；
+     mir  = 每格随机镜像（翻 x / 翻 y / 两轴都翻）。两者互斥，只取其一 ——
+     同时开会把同一格的位移叠加两次，格边就对不上缝了。
+     默认走镜像：板条是 1.35×0.195 的非方形格，用不了 90° 转向。 */
+  /* 错位两条可选规则：
+     默认「随机」—— 每行独立取 0~1 个板长的相位，行间无关系，最耐看；
+     勾掉之后走规则错位：每「行数」行一循环，一周期累计错开「距离」个板长。 */
+  plank: { len: 1.35, wid: .195, seam: .0055, depth: .58, srows: 2, sdist: 1.00, srand: 1, jit: .34, scale: 1, rot: 0, mir: 1, col: '#2a1a0e' },
+  tile:  { len: .60,  wid: .600, seam: .0050, depth: .58, srows: 2, sdist: 0, srand: 0, jit: .10, scale: 1, rot: 0, rot4: 0, mir: 1, col: '#2a1a0e' },
+};
+
+const patWhite = (() => {
+  const [c, x] = cv(4);
+  x.fillStyle = 'rgb(128,128,128)'; x.fillRect(0, 0, 4, 4);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  t.minFilter = THREE.LinearFilter;
+  t.generateMipmaps = false;
+  return t;
+})();
+
+/* 一个 uv 点的亮度乘数（1 = 不变，<1 变暗，>1 变亮）。 */
+function patAt(id, u, v, o) {
+  if (id === 'rugEdge') {
+    /* 一张整毯：外圈包边 → 素色边带 → 两道细线 → 棋盘。
+       d 是"到最近边界的距离"，四条边的处理天然一致。 */
+    const d = Math.min(u, 1 - u, v, 1 - v);
+    const bw = o.border;
+    if (d < bw * 0.42) return 1 - o.amt * 1.6;                    // 外缘包边
+    if (Math.abs(d - bw * 0.82) < bw * 0.10) return 1 - o.amt * 3.2; // 第一道线
+    if (Math.abs(d - bw * 1.04) < bw * 0.07) return 1 - o.amt * 2.2; // 第二道线（更细）
+    if (d < bw * 1.16) return 1;                                  // 素色边带
+    /* 棋盘：把内区重新映射回 0~1，格子才正好嵌在内框里，
+       否则最外一圈格子会被边带切掉一半。 */
+    const k = bw * 1.16;
+    const uu = (u - k) / Math.max(1e-4, 1 - k * 2);
+    const vv = (v - k) / Math.max(1e-4, 1 - k * 2);
+    const gu = uu * o.cols, gv = vv * o.rows;
+    const cell = (Math.floor(gu) + Math.floor(gv)) & 1;
+    let m = cell ? 1 + o.amt : 1 - o.amt;
+    /* 格与格之间压一道极淡的拼缝。纯靠明暗交替不行：毯子本身已经接近纯白，
+       7% 的亮度差被压缩后只剩几个灰阶，看上去还是一片。有了这道缝，
+       格子的边界立刻成立——真实拼接地毯就是靠绒向不同分界的。 */
+    const gu2 = gu - Math.floor(gu), gv2 = gv - Math.floor(gv);
+    const su = Math.min(gu2, 1 - gu2) / o.cols, sv = Math.min(gv2, 1 - gv2) / o.rows;
+    if (su < 0.0016 || sv < 0.0016) m *= 1 - o.amt * 2.4;
+    return m;
+  }
+
+  /* 条纹不在这里画了 —— 它改到片元着色器的 patStripeM() 里按米算。
+     原先这里烘一张"整面铺 N 条"的贴图，前提是 uv 为 0~1；而沙发这类
+     软包部件的 uv 是按米给的（靠背 -1.5~1.5），超出 0~1 的部分被
+     ClampToEdge 截成一个纯色，于是"条纹盖不满整个部件"。 */
+
+  /* plank / tile 不在这里画 —— 见上面的说明，它们在片元着色器的 patGrid() 里逐像素算。
+     这里只负责"整面铺一次"的地毯图案。 */
+  return 1;
+}
+
+/* 按 id + 参数生成图案贴图，跑过的参数集合缓存复用。
+   只给地毯这类"整面铺一次"的图案用；R = 亮度乘数，G = 高度（中性 128，
+   地毯不需要凹凸，留着这个通道是为了着色器里两条路径能共用一次采样）。
+   512² 逐像素约 10~20ms，只在你拖纹理参数时发生，点到即算。 */
+const patCache = new Map();
+function patTex(id, o) {
+  const key = id + '|' + JSON.stringify(o);
+  const hit = patCache.get(key);
+  if (hit) return hit;
+  const S = 512;
+  const [c, x] = cv(S);
+  const img = x.createImageData(S, S);
+  const d = img.data;
+  for (let py = 0; py < S; py++) {
+    const v = (py + 0.5) / S;
+    for (let px = 0; px < S; px++) {
+      const m = patAt(id, (px + 0.5) / S, v, o);
+      const g = Math.max(0, Math.min(255, Math.round(m * 128)));
+      const i = (py * S + px) * 4;
+      d[i] = g; d[i + 1] = 128; d[i + 2] = 128; d[i + 3] = 255;
+    }
+  }
+  x.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  t.anisotropy = 8;
+  t.colorSpace = THREE.NoColorSpace;      // 它是乘数，不是颜色，绝不能走 sRGB 解码
+  if (patCache.size > 24) patCache.clear();
+  patCache.set(key, t);
+  return t;
+}
+
+/* uv 的两条轴各对应多少米 —— 图案层（板条/方砖）靠它把"缝宽 5.5mm"换算成 uv。
+   和 repeat 用的是同一个量（uvScale），所以图案的缝宽、板长在任何表面上都是物理尺寸：
+   以前这里按包围盒最小轴当法线、剩两轴从大到小排，能对上 PlaneGeometry，
+   但墙那四块是按整面墙归一化的 uv、包围盒却只有单块宽 —— 缝会被放大 20 倍。 */
+function patDims(o) {
+  if (!o) return [3, 3];
+  const m = uvScale(o);
+  return [Math.max(m[0], .02), Math.max(m[1], .02)];
+}
+
+/* 把图案能力挂到材质上。只改 onBeforeCompile 一次，之后拖参数只换 uniform，
+   不会触发着色器重编译（重编译一次几十毫秒，拖滑杆必卡）。 */
+const PAT_GLSL = `
+uniform sampler2D uPat;
+uniform float uPatAmt;
+uniform float uPatKind;      // 0 = 贴图（围边） 1 = 网格（地板） 2 = 条纹（按米）
+uniform vec2  uPatUvSize;    // uv 两条轴各对应多少米
+uniform vec2  uPatCell;      // 网格单元：x = 板长 / y = 板宽（米）
+uniform float uPatSeam;      // 缝宽（米）
+uniform float uPatDepth;     // 缝深（明暗比例）
+uniform float uPatSRow;      // 错位的周期行数（每 N 行错位循环一次）
+uniform float uPatSDist;     // 一个周期内累计错开的板长（0~1，对板长归一化）
+uniform float uPatSRand;     // 1 = 每行随机 0~1 板长的相位（此时上面两个参数失效）
+uniform float uPatJit;       // 板与板的色差
+uniform float uPatBandAmt;   // 条纹的明暗差（0~1，和网格的 uPatDepth 不是一回事）
+uniform float uPatRot;       // 1 = 旋转 90°
+uniform vec3  uPatColor;     // 缝的颜色
+uniform float uPatRot4;      // 1 = 每格随机转向（只对方形格）
+uniform float uPatMir;       // 1 = 每格随机镜像（翻 x / 翻 y / 双轴），与 uPatRot4 互斥
+uniform vec2  uTexRep;       // 这张材质贴图的 repeat，用于把"格内位移"换算到贴图 uv
+varying vec2 vPatUv;
+varying vec3 vPatWPos;
+
+float patH1(float n){ return fract(sin(n * 127.1 + 311.7) * 43758.5453); }
+
+/* 板条 / 方砖：矩形网格 + 真凹槽。
+
+   输出 mul 板面色差乘数、sf 缝的覆盖率、sm 缝色混合比例、
+   gradQ 高度对 q 的解析梯度（无量纲）。
+   两个方向的缝用同一个 seam（米），所以横竖永远等宽 —— 之前按"整图比例"算，
+   竖缝要除以每排块数，结果比横缝宽三倍多，看着就是两种缝。
+
+   梯度为什么手算而不用 dFdx：dFdx 是 2×2 quad 内的差分，
+   而这里的槽只有五六个像素宽，相邻 quad 的差分行列不同 ——
+   结果就是缝边一排 2px 周期的亮暗齿（"拉链"）。
+   这个图案是解析可导的，直接求导得到逐像素精确的坡度，锯齿从源头消失。 */
+void patGrid(vec2 q, out float mul, out float sf, out float sm, out vec2 gradQ,
+             out vec2 cen, out vec2 cid) {
+  float len  = max(uPatCell.x, 1e-3);
+  float wid  = max(uPatCell.y, 1e-3);
+  float seam = max(uPatSeam, 1e-4);
+
+  /* 缝不能是理想直线。真实的板缝线宽沿线总有 ±10% 的起伏，
+     完美等宽的缝反而像印刷品 —— 程序化没有 tile 边界，可以放心抖。 */
+  float wob = 1.0 + (sin(q.x * 8.3 + q.y * 5.7) * 0.5 + sin(q.x * 17.1 - q.y * 11.9) * 0.22) * 0.07;
+
+  float ry = floor(q.y / wid);
+  float fv = q.y / wid - ry;
+  /* 错缝：整排沿板长方向平移，竖缝自然错开。只平移 u 方向 —— 横缝（板宽方向）
+     始终贯穿，板条才不会碎成人字拼。
+       两种规则：
+       · 规则错位：第 ry 行偏移 (ry mod 行数) × (距离 / 行数) × 板长。
+         每「行数」行循环一次，一个周期内累计错开「距离」个板长，
+         所以每行实际错开「距离 / 行数」个板长。
+         行数 2 + 距离 1.00 = 标准对半错（0 / 半块交替），行数 3 + 距离 1.00 = 三行一循环。
+       · 随机错位：每行各自取 0~1 个板长的相位，行与行之间没有关系。
+     两种都做成 mod(…, len) 范围内的相位：off 一旦超过一个板长就和 0 等价，
+     不做取模的话浮点数会越走越大，远处的哈希精度先崩。 */
+  float off;
+  if (uPatSRand > 0.5) {
+    off = patH1(ry * 3.71 + 1.3) * len;
+  } else {
+    float nr = max(uPatSRow, 1.0);
+    off = mod(mod(ry, nr) * (uPatSDist / nr), 1.0) * len;
+  }
+  float x  = q.x + off;
+  float cx = floor(x / len);
+  float fu = x / len - cx;
+
+  float dA = min(fu, 1.0 - fu) * len;      // 到最近一条竖缝（米）
+  float dB = min(fv, 1.0 - fv) * wid;      // 到最近一条横缝（米）
+  /* 两个方向的单位方向场，指向板内 —— 也就是 ∇d 的方向 */
+  vec2 gA = vec2(fu < 0.5 ? 1.0 : -1.0, 0.0);
+  vec2 gB = vec2(0.0, fv < 0.5 ? 1.0 : -1.0);
+
+  /* 交汇必须是并集（min）：两条缝各画各的，十字口就会断成四截 ——
+     缝宽拉大之后端缝两头没接上，正是这么来的。
+     但硬 min 的等值线在 45° 中线上拐硬弯，法线在那里折一下，
+     又会长出一排"拉链"齿。所以几何用二次 smooth min 把拐角磨圆：
+     半径 k ≈ 0.65 个缝宽，方向场按同一权重混合，法线连续地转过去。
+     颜色则仍用硬 min —— 暗线是"缝口"的形状，交汇处应该是个干净的 T 形直角；
+     跟着 smooth min 走的话，d 在交点被减掉 k/4，暗区会鼓出一小片，
+     看着像蝌蚪尾巴。 */
+  float k  = seam * 0.65;
+  float hm = clamp(0.5 + 0.5 * (dB - dA) / k, 0.0, 1.0);      // 1 → 认竖缝
+  float d  = max(mix(dB, dA, hm) - k * hm * (1.0 - hm), 0.0) * wob;   // 几何
+  float dC = max(min(dA, dB), 0.0) * wob;                              // 颜色
+  vec2  gd = normalize(mix(gB, gA, hm) + vec2(1e-5));
+
+  /* 抗锯齿的宽度必须用 fwidth(d)，不能用 fwidth(q)。
+     d 是"到最近一条缝的距离"，它每像素变化多少正是过渡带该有多宽；
+     而 max(fwidth(q.x), fwidth(q.y)) 只在缝正对 x/y 轴时才对得上，
+     斜着铺的缝会宽窄估错。颜色遮罩用的是 dC，所以这里也取 dC 的导数。 */
+  float fd = max(fwidth(dC), 1e-6);
+
+  /* 颜色分两层：中间一条硬暗线（缝口），外面一圈很淡的软暗带。
+     软暗带用 smoothstep 收边而不是线性夹 —— 线性夹在大缝宽下会拉出一条
+     从头灰到尾的直带，两端还各有一条硬折线。 */
+  float gC = clamp((seam * 0.42 - dC) / max(fd, seam * 0.16) + 0.5, 0.0, 1.0);
+  float gS = 1.0 - smoothstep(0.0, seam * 1.90, dC);
+
+  /* 几何：圆角倒角（fillet），不是 V 形折线。
+     h(t) = -H · (0.5 + 0.5·cos(πt))，t = clamp(d / W, 0, 1)
+     两端的斜率都是 0 —— 缝底不鼓、外缘不折，光顺地过渡回板面。
+     折线版坡度是常数，从板面一步跳到固定坡度，缝宽一大就成了两条硬棱，
+     看着像机加工削出来的角；圆角版亮度是连续变化的，才有"磨圆"的观感。
+     坡宽跟缝走（缝宽了倒角也得宽，否则 19mm 配 5mm 坡就成刀口），
+     坡深必须封顶 —— 真实板边倒角只有一两毫米。 */
+  float W  = seam * 0.90 + 0.0025;
+  /* 坡深封顶，但留一点随缝宽缓慢增长的量：缝宽了，深度也该略深一点，
+     否则把缝拉到 19mm 时整条缝会淡得看不见。增长是次线性的（8%），
+     坡度反而随缝宽变缓 —— 大缝是"缓而浅的圆谷"，不是"深的尖槽"。 */
+  float H  = min(0.0016 + max(0.0, seam - 0.005) * 0.08, 0.0026);
+  float pt = clamp(d / W, 0.0, 1.0);
+  float gG = 0.5 + 0.5 * cos(3.14159265 * pt);     // 1 = 缝底，0 = 板面
+
+  /* 每块板自己的深浅。地板是一块块拼的，不可能齐平。 */
+  float jid = cx + ry * 37.0;
+  float j1 = patH1(jid * 1.37 + 5.1);
+  mul = 1.0 + (j1 - 0.5) * uPatJit;
+  /* 缝色：不再"乘黑"，而是往缝色上混。混多少由缝深控制 ——
+     乘法永远只能逼近黑，混色才能让缝是棕的、灰的、甚至白的（填缝剂）。
+     gS 只给 10% 权重，它是倒角的软暗带，不该被染成实心色。 */
+  sm  = clamp(uPatDepth * (gC + gS * 0.10), 0.0, 1.0);
+  sf  = max(gC, gG * 0.6);
+
+  /* ---- 解析梯度 ----
+     d 是"到缝的距离"，|∇d| = 1（wob 把它放缩了一点），方向朝外、离开缝。
+     h = -H·gG，dgG/dd = -π/(2W)·sin(πt)，所以 dh/dd = +πH/(2W)·sin(πt)：
+     离缝越远越高（必须为正，负号会把槽算成埂），
+     而 sin(πt) 在 t=0 和 t=1 都为 0 —— 缝底和外缘的折痕就此消失。 */
+  gradQ = (1.5707963 * H / W) * sin(3.14159265 * pt) * gd;
+
+  /* 本格的格心与格号，给"随机转向 / 随机镜像"用。
+     必须在里面给：板条有错缝偏移（off），外面自己 floor(q / uPatCell)
+     会算出跨了两块板的中心点，绕那个点翻转，缝两边直接错半块。 */
+  cen = vec2((cx + 0.5) * len - off, (ry + 0.5) * wid);
+  cid = vec2(cx, ry);
+}
+
+/* 条纹（按米）：条带宽 uPatCell.x 米，沿 q.y 延伸、在 q.x 上交替。
+
+   和「贴图型」的根本区别是它用 q（米）而不是 0~1 的 uv。
+   贴图型假定 uv 是 0~1，遇到沙发这种按米给 uv 的部件（靠背 -1.5~1.5），
+   一大半落在贴图边界外被 clamp 成纯色 —— 这就是"条纹盖不满整个部件"的由来。
+   这里 q 已经是米，多大的部件都正好铺满，跨面也不再有 clamp 造成的断层。
+
+   抗锯齿是手写的：这条路径没有 mipmap，只能按"一个像素跨几条"加宽换色过渡，
+   并在像素比半条还宽时把幅度整体收掉 —— 等价于贴图的远处淡出，
+   否则密条纹在远处会出摩尔纹。 */
+void patStripeM(vec2 q, out float mul, out float groove) {
+  float bw = max(uPatCell.x, 1e-3);
+  float x  = q.x / bw;
+  float i  = floor(x);
+  float f  = x - i;
+
+  float fw   = max(fwidth(q.x) / bw, 1e-5);        // 一个像素占几条
+  float e    = clamp(fw * 1.6, 0.10, 0.46);        // 过渡带（占条宽的比例）
+  /* 淡出阈值贴着奈奎斯特极限：一个像素占到 0.35 条时开始收，
+     到 0.85 条（差不多一条占一像素）完全收干净。
+     收早了远处会先糊成一片，收晚了会出摩尔纹。 */
+  float fade = 1.0 - smoothstep(0.35, 0.85, fw);
+
+  float soft = smoothstep(0.0, e, f) * (1.0 - smoothstep(1.0 - e, 1.0, f));
+  float j    = 0.85 + 0.30 * patH1(i * 5.7);        // 每条深浅略不同，免得像打印的
+  float sgn  = (mod(i, 2.0) < 0.5) ? 1.0 : -1.0;
+  mul = 1.0 + sgn * uPatBandAmt * fade * j * (0.42 + 0.58 * soft);
+
+  /* 换色处一道 4mm 的细沟：覆盖率靠像素导数算，细到亚像素也不会闪。
+     同时把粗糙度抬一点，条纹才有"织进布"的层次，而不是刷上去的一层色。 */
+  float d  = min(f, 1.0 - f) * bw;
+  float fd = max(fwidth(d), 1e-6);
+  groove = (1.0 - smoothstep(0.0, 4e-3 + fd, d)) * fade;
+  mul *= 1.0 - uPatBandAmt * 1.3 * groove;
+}
+`;
+function attachPattern(mat) {
+  const u = {
+    uPat: { value: patWhite }, uPatAmt: { value: 0 }, uPatKind: { value: 0 },
+    uPatUvSize: { value: new THREE.Vector2(1, 1) },
+    uPatCell: { value: new THREE.Vector2(.6, .6) },
+    uPatSeam: { value: .005 }, uPatDepth: { value: .5 },
+    uPatSRow: { value: 2 }, uPatSDist: { value: 1 }, uPatSRand: { value: 1 },
+    uPatJit: { value: .2 }, uPatRot: { value: 0 }, uPatBandAmt: { value: .17 },
+    uPatColor: { value: new THREE.Color('#2a1a0e') },
+    /* 方形拼缝的"每格随机转向"：0 关 / 1 开；uTexRep 是这张材质贴图的 repeat，
+       用来把"格内位移"从几何 uv 换算到贴图 uv（vMapUv 已经是 uv × repeat）。 */
+    uPatRot4: { value: 0 }, uPatMir: { value: 0 }, uTexRep: { value: new THREE.Vector2(1, 1) },
+  };
+  mat.userData.patU = u;
+  /* 必须先跑前面已经挂上的 onBeforeCompile（patchSurface 的宏观变化 / 细节层），
+     直接赋值会把那一整套替换掉 —— 墙面和地板的宏观变化会整层消失，
+     而且不会报错，只是"看着变平了"。 */
+  const prev = mat.onBeforeCompile;
+  mat.onBeforeCompile = shader => {
+    if (prev) prev(shader);
+    Object.assign(shader.uniforms, u);
+    /* uv 用几何自带的那一套（不是 vMapUv）——vMapUv 已经乘过 map 的 repeat，
+       那样地毯的围边会跟着"一块贴图铺多少米"一起重复，跑到画面中间去。
+       vPatWPos 是给法线算梯度用的，名字不能和 patchSurface 的 vWPos 撞。 */
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vPatUv;\nvarying vec3 vPatWPos;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vPatUv = uv;\n  vPatWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+
+    let fs = shader.fragmentShader.replace('#include <common>', '#include <common>\n' + PAT_GLSL);
+
+    /* 颜色：贴图型（地毯）乘一张灰度；网格型先乘板面色差，再把缝染成缝色。
+       两条路径都要"无条件"求值 —— patGrid 里有 fwidth，放进随像素变化的分支
+       是未定义行为（GLSL 规定导数在非一致控制流里不可用）。 */
+    fs = fs.replace('#include <map_fragment>', `
+      vec2 patUvNow = uPatRot > 0.5 ? vPatUv.yx : vPatUv;
+      vec2 patQ = patUvNow * uPatUvSize;
+
+      /* ── 每格随机转向 / 随机镜像（打散平铺重复）─────────────────────────
+         两种手段互斥，只开一个：
+           · 转向：绕格心转 0 / 90 / 180 / 270。只对正方形格成立 —— 非方形格
+             转 90° 尺寸不守恒，内容会被拉变形。转角都是正交的 90° 倍，格与格
+             之间不会错位，而缝正好压在格边上，断开处被缝盖住。
+           · 镜像：绕格心翻 x / 翻 y / 两轴都翻。翻转不改变格的尺寸，所以板条
+             这种 1.35×0.195 的窄条也能用。纹理在缝处左右断开，正是真实板材
+             拼贴的样子。
+         格心和格号由 patGrid 给：板条有错缝偏移，外面自己 floor 会算出跨了
+         两块板的中心，绕那个点翻转，缝两边直接错半块。
+         三张贴图必须用同一套坐标，否则颜色转了、凹凸没转，光会照反。
+         实现上不复制 three 的 chunk：先用 #define 把 vMapUv 顶掉，采样完再 #undef，
+         这样 three 升级换了 chunk 文本也不会悄悄失效。 */
+      float patMul; float patSF; float patSM; vec2 patGQ; vec2 patCen; vec2 patCid;
+      patGrid(patQ, patMul, patSF, patSM, patGQ, patCen, patCid);
+
+      /* 法线不用手工翻 —— 这一点很容易想反。
+         r160 的 getTangentFrame 是用 cross(q1,N)、cross(N,q0) 组合出 T、B 的，
+         uv 导数翻号会自然传到基上：镜像 u → 第一列跟着翻、第二列不动，
+         正好就是"镜像后的坐标系"。det 只用 max(dot,dot) 求长度、不参与定符号，
+         所以没有丢失的符号要补。（只有 DOUBLE_SIDED 才需要翻两列，
+         那个 three 已经在 normal_fragment_begin 里自己做了。） */
+
+      #ifdef USE_MAP
+        vec2 patUvMap = vMapUv, patUvRough = vMapUv, patUvNorm = vMapUv;
+        vec2 pv = patQ - patCen;                          // 相对格心（米）
+        vec2 pr = pv;
+        if (uPatMir > 0.5) {
+          /* 三选一：翻 x / 翻 y / 两轴都翻。随机数只跟格号有关 → 整格一个姿态 */
+          float pm = floor(patH1(patCid.x * 3.31 + patCid.y * 11.7 + 5.1) * 3.0);
+          vec2 mfl = vec2((pm < 0.5 || pm > 1.5) ? -1.0 : 1.0, pm > 0.5 ? -1.0 : 1.0);
+          pr = pv * mfl;
+        } else if (uPatRot4 > 0.5 && abs(uPatCell.x - uPatCell.y) < uPatCell.x * 0.02) {
+          float pk = floor(patH1(patCid.x * 1.37 + patCid.y * 7.13 + 2.9) * 4.0);
+          if (pk < 0.5)      pr = pv;                     //   0°
+          else if (pk < 1.5) pr = vec2(pv.y, -pv.x);      //  90°
+          else if (pk < 2.5) pr = -pv;                    // 180°
+          else               pr = vec2(-pv.y, pv.x);      // 270°
+        }
+        vec2 dUv = (pr - pv) / uPatUvSize;                // 几何 uv 空间的位移
+        if (uPatRot > 0.5) dUv = dUv.yx;                  // patQ 换过轴，换算回去
+        vec2 dMap = dUv * uTexRep;                        // 贴图 uv 空间（已乘 repeat）
+        patUvMap += dMap; patUvRough += dMap; patUvNorm += dMap;
+      #endif
+      #define vMapUv patUvMap
+      #include <map_fragment>
+      #undef vMapUv
+      vec4 patTap = texture2D(uPat, patUvNow);
+      /* kind：0 = 贴图（围边）、1 = 网格（板条方砖）、2 = 条纹（按米）。
+         用两次 step 分出三种，避开浮点相等判断。 */
+      float patIsGrid   = step(0.5, uPatKind) * (1.0 - step(1.5, uPatKind));
+      float patIsStripe = step(1.5, uPatKind);
+      /* 无条件求值：里面有 fwidth，放进随像素变化的分支是未定义行为。 */
+      float patSmul; float patSgrv;
+      patStripeM(patQ, patSmul, patSgrv);
+      vec3 patTexCol  = diffuseColor.rgb * (patTap.r * 2.0);
+      vec3 patGridCol = mix(diffuseColor.rgb * patMul, uPatColor, patSM);
+      vec3 patCol     = mix(patTexCol, patGridCol, patIsGrid);
+      /* 条纹是"乘在固有色上"的明暗交替，不混缝色 —— 布上的条纹是织进去的，
+         不是填缝剂。沟只抬一点粗糙度。 */
+      patCol = mix(patCol, diffuseColor.rgb * patSmul, patIsStripe);
+      float patS = patSF * patIsGrid + patSgrv * patIsStripe * 0.55;
+      vec2 patG = patGQ * patIsGrid;
+      diffuseColor.rgb = mix(diffuseColor.rgb, patCol, uPatAmt);
+`);
+
+    /* 缝里更粗糙：不然掠射角下缝会反出一条亮线，比没有缝还假。
+       粗糙度图同样要转到同一个格内坐标，否则砖与砖之间"新旧"会错位。 */
+    fs = fs.replace('#include <roughnessmap_fragment>', `
+      #ifdef USE_MAP
+        #define vRoughnessMapUv patUvRough
+      #endif
+      #include <roughnessmap_fragment>
+      #ifdef USE_MAP
+        #undef vRoughnessMapUv
+      #endif
+      roughnessFactor = mix(roughnessFactor, 0.94, patS * uPatAmt);`);
+
+    /* 解析梯度 → 法线。
+       切空间的两个基向量 T、B 是"q 每走 1 米，世界位置走多远"，
+       用一帧的位置差和 uv 差反解出来；平面情况下它们是常数，
+       所以不会像逐像素导数那样在 quad 之间抖出锯齿。
+       再乘上 patGrid 手算的梯度，就得到逐像素精确的坡面法线。 */
+    /* 法线图的切线基（tbn）是从 vNormalMapUv 的屏幕导数算出来的，把 uv 顶掉之后
+       基也跟着转 —— 所以法线不用手工再转一次。
+       注意：只许旋转、不许镜像，镜像会让行列式变号，法线 X 得单独翻，否则光会反。 */
+    fs = fs.replace('#include <normal_fragment_begin>', `
+      #ifdef USE_MAP
+        #define vNormalMapUv patUvNorm
+      #endif
+      #include <normal_fragment_begin>`);
+
+    fs = fs.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      #ifdef USE_MAP
+        #undef vNormalMapUv
+      #endif
+      {
+        vec3 dpdx = dFdx(vPatWPos), dpdy = dFdy(vPatWPos);
+        vec2 dqdx = dFdx(patQ), dqdy = dFdy(patQ);
+        float det = dqdx.x * dqdy.y - dqdy.x * dqdx.y;
+        float sg = det < 0.0 ? -1.0 : 1.0;
+        float ad = max(abs(det), 1e-7);
+        vec3 Tv = (dpdx * dqdy.y - dpdy * dqdx.y) * sg / ad;
+        vec3 Bv = (dpdy * dqdx.x - dpdx * dqdy.x) * sg / ad;
+        vec3 gw = Tv * patG.x + Bv * patG.y;
+        float gl = length(gw);
+        if (gl > 1.2) gw *= 1.2 / gl;
+        normal = normalize(normal - (viewMatrix * vec4(gw, 0.0)).xyz * uPatAmt);
+      }`);
+
+    shader.fragmentShader = fs;
+  };
+  /* 所有材质共用同一份注入代码，缓存键固定即可复用编译结果；
+     不同材质各自的 uniform 值由 three 按材质分开保存，不会串。 */
+  mat.customProgramCacheKey = () => 'patV2|' + JSON.stringify(mat.userData.patch || 0);
+}
+
+function setPattern(mat, id, opts, o) {
+  const u = mat.userData.patU;
+  if (!u) return;
+  const o2 = Object.assign({}, PAT_DEF[id] || {}, opts || {});
+  /* 同步回 P：换材质时 makeMat 会用 P.pat / P.patO 把纹理原样带过去，
+     不同步的话"选了板条缝、再换一种木料"就会退回"无"。 */
+  if (mat.userData.p) { mat.userData.p.pat = id; mat.userData.p.patO = o2; }
+  mat.userData.pat = { id, o: o2 };
+  /* 每次都重算：同一个材质实例可能先从地毯上取过 dims，再被贴到沙发上。
+     uvScale 对每个物体只算一次（结果存在 o.uvM 里），所以重算没有成本。
+     传进来的 o 为空时（比如 makeMat 恢复图案的那一次）沿用上次的归属物，
+     否则 dims 会退回 [3,3]，条纹和缝宽就全错。 */
+  if (o) mat.userData.patOwner = o;
+  const owner = o || mat.userData.patOwner;
+  if (owner) mat.userData.patDims = patDims(owner);
+
+  const dims = mat.userData.patDims || [3, 3];
+  const grid = id === 'plank' || id === 'tile';
+  const stripe = id === 'rugStripe';
+  const s = o2.scale || 1;
+
+  u.uPatAmt.value = (!id || id === 'none') ? 0 : 1;
+  u.uPatKind.value = grid ? 1 : (stripe ? 2 : 0);
+  u.uPatUvSize.value.set(dims[0], dims[1]);
+  /* 网格型：x = 板长 / y = 板宽（米）；
+     条纹型：借用 x 当条宽（米），y 没有意义，给 1 防止除零兜底。 */
+  u.uPatCell.value.set(stripe ? (o2.band || .33) : (o2.len || .6) * s,
+                       stripe ? 1 : (o2.wid || .6) * s);
+  u.uPatSeam.value = o2.seam || .005;
+  u.uPatDepth.value = o2.depth == null ? .5 : o2.depth;
+  u.uPatSRow.value = Math.max(1, o2.srows || 2);
+  u.uPatSDist.value = o2.sdist == null ? 0 : o2.sdist;
+  u.uPatSRand.value = o2.srand ? 1 : 0;
+  u.uPatJit.value = o2.jit == null ? .2 : o2.jit;
+  u.uPatBandAmt.value = o2.amt == null ? .17 : o2.amt;
+  u.uPatRot.value = o2.rot ? 1 : 0;
+  if (o2.col) u.uPatColor.value.set(o2.col);
+  /* 两个"打散平铺"的手段互斥：
+     转向只对正方形格成立（非方形格转 90° 尺寸不守恒，内容会被拉变形），
+     镜像对任何格形都成立。同时开会把同一格的位移叠加两次，格边就对不上缝。 */
+  const sq = Math.abs((o2.len || .6) - (o2.wid || .6)) < (o2.len || .6) * .02;
+  const mir = (grid && o2.mir) ? 1 : 0;
+  u.uPatMir.value = mir;
+  u.uPatRot4.value = (grid && sq && o2.rot4 && !mir) ? 1 : 0;
+  /* 贴图 repeat：把"格内位移"从几何 uv 换算到贴图 uv。没有贴图的材质保持 1。 */
+  if (mat.map) u.uTexRep.value.set(mat.map.repeat.x, mat.map.repeat.y);
+
+  /* 网格型和条纹型都不需要贴图：尺度、条宽、缝宽全是 uniform，改了就生效，不用重烘。
+     只有「方格围边」这种必须知道毯子真实边界的才烘一张。 */
+  if (u.uPatAmt.value > 0 && u.uPatKind.value < 0.5) u.uPat.value = patTex(id, o2);
+}
+
+/* 地毯原先在这里单独画过一张"粗条纹"canvas 贴图。现在去掉了：
+   材质里烘一条条纹、纹理层再叠一条，两层互相打架，绒面也被压平。
+   毯面的毛感交给 13 号短绒着色器，条纹交给纹理层（地毯·条纹 / 方格围边）。 */
+
+/* ================= 宏观变化（打破平铺重复感） =================
+   一张超大尺度、超低频的灰度噪声，铺满整个面只重复一次。
+   乘到固有色和粗糙度上，同一块 tile 就有了"这块旧一点、那块新一点"的分别。 */
+function macroNoise(size = 256) {
+  const [c, x] = cv(size);
+  const img = x.createImageData(size, size);
+  const octave = grid => {
+    const g = [];
+    for (let i = 0; i < (grid + 1) * (grid + 1); i++) g.push(rnd());
+    return (u, v) => {
+      const fx = u * grid, fy = v * grid;
+      const x0 = Math.floor(fx), y0 = Math.floor(fy);
+      const tx = fx - x0, ty = fy - y0;
+      const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+      const at = (a, b) => g[b * (grid + 1) + a];
+      const v00 = at(x0, y0), v10 = at(x0 + 1, y0), v01 = at(x0, y0 + 1), v11 = at(x0 + 1, y0 + 1);
+      const a = v00 + (v10 - v00) * sx, b = v01 + (v11 - v01) * sx;
+      return a + (b - a) * sy;
+    };
+  };
+  const n1 = octave(3), n2 = octave(6), n3 = octave(12);
+
+  /* 三个不相关的噪声叠加后，值会向 0.5 收拢（中心极限），实际动态范围
+     只有 0.3~0.7。直接乘到颜色上，0.2 的强度传到画面只剩 ±2/255，
+     开关按下去肉眼根本没反应——这就是"宏观看不出效果"的真实原因。
+     所以先算一遍范围，再线性拉回 0~1。 */
+  const vals = new Float32Array(size * size);
+  let lo = 1, hi = 0;
+  for (let y = 0; y < size; y++) for (let xx = 0; xx < size; xx++) {
+    const u = xx / size, v = y / size;
+    const val = n1(u, v) * .62 + n2(u, v) * .26 + n3(u, v) * .12;
+    vals[y * size + xx] = val;
+    if (val < lo) lo = val;
+    if (val > hi) hi = val;
+  }
+  const span = Math.max(hi - lo, 1e-6);
+
+  for (let y = 0; y < size; y++) for (let xx = 0; xx < size; xx++) {
+    const t = (vals[y * size + xx] - lo) / span;
+    const g = Math.floor(t * 255), i = (y * size + xx) * 4;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = g;
+    img.data[i + 3] = 255;
+  }
+  x.putImageData(img, 0, 0);
+  return c;
+}
+
+/* ================= 表面细节层（shader 化材质） =================
+   走到 1~2 米近处，之前那套 canvas 贴图的底细就露出来了：
+   1024 的 tile 铺 2~3 次，一次平铺只有 20cm 见方，所有木纹都在重复。
+   做法是把材质写进着色器，用世界坐标驱动噪声——铺多少次都不会露馅。
+
+   这里用同一招：在 MeshStandardMaterial 上注入一层"世界空间细噪声"，
+   同时扰动法线、固有色和粗糙度。它不依赖 UV，所以跟平铺次数无关；
+   尺度按米算，近看是木纹的碎屑、墙面的砂粒，远看自然糊成一片。
+
+   法线用屏幕空间导数做 bump（dFdx/dFdy），省掉切线空间整套东西。
+   代价是只对高频细节有效——而这正好是低模最缺的那一层。 */
+
+/* 所有通过 patchSurface 注入过细节层的材质，全局滑杆要一起改。
+   以前这里是一份写死的 6 个物体列表（[M.floor, M.wallWarm, …]），
+   材质库扩到 20 多种之后那份列表就漏了：换一个石材，新材质不在里面，
+   总开关和全局滑杆对它完全失效。改成在这里登记，谁注入谁进来。 */
+const patchMats = new Set();
+/* 顶栏"材质"按钮是细节层的总闸，提前声明：applyDetail 在它之前就定义了。 */
+let detailOn = true;
+
+const SURF_GLSL = /* glsl */`
+  uniform sampler2D uMacro;
+  uniform float uMacroStrength;
+  uniform float uMacroScale;
+  uniform float uDetail;        // 细节强度（0 = 关）
+  uniform float uDetailScale;   // 世界尺度：1 米里铺多少个噪声周期
+  uniform vec3  uDetailAspect;  // 各向异性：木纹沿板长方向拉成丝，不是圆斑
+  varying vec3 vWPos;
+
+  float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float h31(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+  float vn3(vec3 p){
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(mix(h31(i),                h31(i + vec3(1,0,0)), f.x),
+          mix(h31(i + vec3(0,1,0)),  h31(i + vec3(1,1,0)), f.x), f.y),
+      mix(mix(h31(i + vec3(0,0,1)),  h31(i + vec3(1,0,1)), f.x),
+          mix(h31(i + vec3(0,1,1)),  h31(i + vec3(1,1,1)), f.x), f.y), f.z);
+  }
+`;
+
+function patchSurface(mat, opt = {}) {
+  const macro = opt.macro || 0;
+  const macroScale = opt.macroScale || 1;
+  const detail = opt.detail || 0;
+  const detailScale = opt.detailScale || 6;
+  mat.userData.patch = { macro, macroScale, detail, detailScale };
+  patchMats.add(mat);
+
+  mat.onBeforeCompile = shader => {
+    /* 初始值必须从这里读 P，不能只用材质定义的基准。
+       新建的材质实例（ensureOwn 拆分、换材质）在第一次编译前 userData.shader
+       还不存在，applyDetail 会判空跳过 —— 只写基准的话，用户调过的 3×
+       会在拆分那一刻悄悄退回 1×，而面板上仍显示 3×。 */
+    const P0 = mat.userData.p || {};
+    const k0 = Number.isFinite(P0.detK) ? P0.detK : 1;
+    const s0 = Number.isFinite(P0.detS) ? P0.detS : 1;
+    shader.uniforms.uMacro = { value: macroTex };
+    shader.uniforms.uMacroStrength = { value: detailOn ? macro : 0 };
+    shader.uniforms.uMacroScale = { value: macroScale };
+    shader.uniforms.uDetail = { value: (detailOn && P0.detOn !== false) ? detail * k0 : 0 };
+    shader.uniforms.uDetailScale = { value: detailScale * s0 };
+    shader.uniforms.uDetailAspect = { value: new THREE.Vector3().fromArray(opt.aspect || [1, 1, 1]) };
+    mat.userData.shader = shader;
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec2 vMacroUv;')
+      /* transformed 已经在物体空间算好，乘 modelMatrix 就是世界坐标。
+         材质里所有合批过的几何体共用 modelMatrix=单位阵，所以这里拿到的
+         就是烘好的世界坐标，跨物体连成一片，接缝处不会断。 */
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vMacroUv = uv;');
+
+    let fs = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vMacroUv;\n' + SURF_GLSL);
+
+    /* 宏观变化要有 UV 才能铺；没有贴图的材质（比如深色木器）vMapUv 不存在，
+       硬塞进去会直接编译失败。
+       这里必须用几何自带的 uv（vMacroUv），不能用 vMapUv：vMapUv 已经乘过
+       map 的 repeat（地板是 8 倍、地毯 4.6 倍），再乘 uMacroScale 之后很快越过 1，
+       越过的那一段被 ClampToEdge 卡成常数 —— 于是地面中间出现一条笔直的折痕。
+       用 uv 之后宏观噪声永远只在这一个面的 0~1 里跑，与材质的平铺次数无关。 */
+    if (macro > 0 && mat.map) {
+      fs = fs
+        .replace('#include <map_fragment>', `#include <map_fragment>
+          {
+            float mm = texture2D(uMacro, vMacroUv * uMacroScale).r;
+            float k = uMacroStrength;
+            diffuseColor.rgb *= mix(1.0 - k, 1.0 + k, mm);
+          }`)
+        .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+          {
+            float mr = texture2D(uMacro, vMacroUv * uMacroScale).r;
+            roughnessFactor *= mix(0.82, 1.18, mr);
+          }`);
+    }
+
+    /* 细节层：两次值噪声，一粗一细。放进 normal_fragment_maps 之后，
+       normal 已经是切线空间修正过的视角法线，直接在这里加高频扰动。 */
+    fs = fs.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      if (uDetail > 0.001) {
+        /* 先算"一个像素在世界里跨了多少米"。
+           远处这个值会超过噪声周期，此时噪声不再是细节而是随机数：
+           法线被掰到随机方向、点积变负，整片表面发黑。
+           所以跟贴图 mipmap 一样，采样率不够就按足迹淡出。
+           注意 cell 要取"最细的那个轴"（aspect 的最大值），
+           木纹被拉长的那两个方向只是看着粗糙，真正决定采样率的是最密的一轴。 */
+        float footprint = max(length(dFdx(vWPos)), length(dFdy(vWPos)));
+        float cell = 1.0 / max(uDetailScale * max(max(uDetailAspect.x, uDetailAspect.y), uDetailAspect.z), 1e-3);
+        float lod = 1.0 - smoothstep(cell * 0.22, cell * 0.85, footprint);
+        float d = uDetail * lod;
+
+        vec3 wp = vWPos * uDetailScale * uDetailAspect;
+        /* 两个频段分工：粗的做凹凸，细的只调固有色。
+           两层都拿来掰法线，近看就是一层电视雪花。 */
+        float h1 = vn3(wp);
+        float h2 = vn3(wp * 3.7 + 19.3);
+
+        /* dFdx/dFdy 必须"无条件"求值。
+           之前把它放在 if (d > 0.001) 里，条件随像素变化 → 非一致控制流，
+           而 GLSL 规范规定导数在这种分支里是未定义行为：ANGLE 返回垃圾值，
+           归一化后法线全乱，整面墙直接变黑。这是本项目最隐蔽的一个坑。
+
+           坡度必须除以"每像素走过的世界距离"才是真正的 dh/dx（1/米）。
+           直接用屏幕导数会随距离变化：同样是 1cm 的起伏，远处一个像素跨过
+           半米，导数就小了，近处却炸开——墙上会忽强忽弱地起砂。 */
+        vec2 fpx = vec2(max(length(dFdx(vWPos)), 1e-4), max(length(dFdy(vWPos)), 1e-4));
+        vec2 slope = vec2(dFdx(h1), dFdy(h1)) / fpx * (0.02 * d);
+        /* 限幅：掠射角下 slope 能爆到几十，不限的话法线会被甩到背面 */
+        float sl = length(slope);
+        if (sl > 0.6) slope *= 0.6 / sl;
+        normal = normalize(normal - vec3(slope, 0.0));
+
+        float h = h1 * 0.70 + h2 * 0.30;
+        diffuseColor.rgb *= mix(1.0 - 0.09 * d, 1.0 + 0.09 * d, h);
+        roughnessFactor = clamp(roughnessFactor * (0.88 + 0.24 * h * d), 0.02, 1.0);
+      }`);
+
+    shader.fragmentShader = fs;
+  };
+  /* 注入代码对所有材质完全一致，可以共用同一个编译产物 */
+  mat.customProgramCacheKey = () => 'surf';
+}
+
+/* 整体凹凸（世界坐标噪声那一层）按材质独立。
+   参数记在材质实例的 userData.p 上（detOn / detK / detS），
+   所以同一张料铺在不同物体上可以各调各的 —— 地板上的木纹碎屑重一点、
+   柜门轻一点，互不影响；换材质则回到该材质的默认值。
+   倍率而不是绝对值：木 30 周期/米、石 26、涂料 22、地毯 85 是各自的物理基准，
+   绝对值覆盖会把石材拖到木的密度上。
+   顶栏"材质"总开关仍然是一键全关，优先级高于单个材质的勾选。 */
+function applyDetail(m) {
+  const sh = m.userData.shader, pd = m.userData.patch, P = m.userData.p;
+  if (!sh || !pd) return;
+  const k = P && Number.isFinite(P.detK) ? P.detK : 1;
+  const s = P && Number.isFinite(P.detS) ? P.detS : 1;
+  const on = detailOn && !(P && P.detOn === false);
+  sh.uniforms.uDetail.value = on ? pd.detail * k : 0;
+  sh.uniforms.uDetailScale.value = pd.detailScale * s;
+  /* 宏观大斑（uMacro）是颜色不是凹凸，没有单独的勾选，只跟总闸走。 */
+  sh.uniforms.uMacroStrength.value = detailOn ? pd.macro : 0;
+}
+
+/* ================= 场景 ================= */
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#0a0c11');
+
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 200);
+camera.position.set(10.5, 9, 13);
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.shadowMap.enabled = true;
+/* PCFSoft：太阳不是理想点光源，有 0.53° 角直径，投影边缘必然是半影而不是刀切。
+   PCF 只有单点比较，边缘会留一圈阶梯；PCFSoft 做 9 点双线性，边缘自然散开。
+   代价是每像素多几次采样，在这张 2048 的图上完全值得。 */
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.info.autoReset = false;   // 自己控制统计重置，才能把一帧所有通道合并计数
+document.body.appendChild(renderer.domElement);
+
+/* ================= 环境贴图（IBL）=================
+   这里用 PMREM 环境贴图；此前只有三盏灯。区别很实在：
+   没有 IBL 时，金属表面的反射永远是黑的，地板高光只是一个白点，
+   所有面都靠"灯照到才亮"——这就是画面显得平、像纸板的原因。
+
+   这里不下载任何 HDRI，直接用 canvas 画一张等距柱状图（天光/地面/
+   窗/灯四块），再烘成 PMREM。一张 1024x512 的图，运行时零成本。 */
+function makeEnvEquirect() {
+  const W = 1024, H = 512;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const x = c.getContext('2d');
+
+  /* 天空 → 地平线 → 地面：三段垂直渐变。
+     这一段决定"面的固有色之外还吃什么颜色的光"。 */
+  const g = x.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0.00, '#8ea6c8');
+  g.addColorStop(0.40, '#5d5a56');
+  g.addColorStop(0.52, '#6d5645');
+  g.addColorStop(1.00, '#2c1e16');
+  x.fillStyle = g; x.fillRect(0, 0, W, H);
+
+  /* 窗：一块偏冷的高亮区。金属灯杆上那条竖向亮边就是它反射出来的 */
+  const wx = W * 0.5, wy = H * 0.40, R = W * 0.17;
+  const rg = x.createRadialGradient(wx, wy, 0, wx, wy, R);
+  rg.addColorStop(0.00, 'rgba(232,244,255,1)');
+  rg.addColorStop(0.40, 'rgba(178,204,236,.60)');
+  rg.addColorStop(1.00, 'rgba(150,175,205,0)');
+  x.save();
+  x.translate(wx, wy); x.scale(1, 0.60); x.translate(-wx, -wy);
+  x.fillStyle = rg; x.fillRect(wx - R, wy - R, R * 2, R * 2);
+  x.restore();
+
+  /* 落地灯的暖色小光斑：让金属下半段泛出一点暖色，不是死灰 */
+  const lx = W * 0.74, ly = H * 0.58, RL = W * 0.075;
+  const lg = x.createRadialGradient(lx, ly, 0, lx, ly, RL);
+  lg.addColorStop(0.00, 'rgba(255,198,132,.85)');
+  lg.addColorStop(1.00, 'rgba(255,170,90,0)');
+  x.fillStyle = lg; x.fillRect(lx - RL, ly - RL, RL * 2, RL * 2);
+
+  const t = new THREE.CanvasTexture(c);
+  t.mapping = THREE.EquirectangularReflectionMapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+pmrem.compileEquirectangularShader();
+const envTex = pmrem.fromEquirectangular(makeEnvEquirect()).texture;
+scene.environment = envTex;
+pmrem.dispose();
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(-0.4, 1.1, -0.2);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 2.2; controls.maxDistance = 26;   // 允许滚轮进到室内，否则看不到体积光
+controls.maxPolarAngle = Math.PI / 2 - 0.05;
+controls.minPolarAngle = 0.15;
+
+/* 材质实例。全部改走材质目录（CAT / makeMat）：
+   这样"选中物体 → 换材质"只需要把 obj.mat 换成一个新实例，不用到处改贴图。
+   默认值一律取样例表里的原值，不在这里另拍参数。 */
+const M = {
+  floor: makeMat(MAT_BY_ID.oak),
+  wallWarm: makeMat(MAT_BY_ID.plasterWarm),
+  wallCool: makeMat(MAT_BY_ID.plasterCool),
+  fabric: makeMat(MAT_BY_ID.boucle),
+  rug: makeMat(MAT_BY_ID.rug),
+  woodDark: makeMat(MAT_BY_ID.darkwood),
+  metal: new THREE.MeshStandardMaterial({ color: '#2b2f38', roughness: .35, metalness: .9 }),
+  base: new THREE.MeshStandardMaterial({ color: '#141821', roughness: .8 }),
+};
+M.woodDark.roughness = 0.55;   // 深色木器比地板更亮一点；其余参数走目录
+
+/* 宏观噪声贴图：只铺一遍，所以用 Clamp 防止边缘回绕 */
+const macroTex = new THREE.CanvasTexture(macroNoise(256));
+macroTex.wrapS = macroTex.wrapT = THREE.ClampToEdgeWrapping;
+macroTex.colorSpace = THREE.NoColorSpace;
+macroTex.minFilter = THREE.LinearMipmapLinearFilter;
+
+/* ================= 物体 / 合批 =================
+   每个部件先收进"物体"名下，再用"物体当前用的材质实例"分桶合批。
+   换材质不必拆几何 —— 改完 obj.mat 重跑一次 rebuildBatches() 就行。
+
+   注意合批的粒度变了：只有**材质实例相同**的物体才并在一起。
+   所以你改过材质/参数的那个物体自己占一个 draw call，没动过的继续并着。
+   这也是"选中即拆分"的代价，比一上来就全拆开更省。 */
+const objects = [];                 // 所有可选物体
+const objByName = new Map();
+const batchRoot = new THREE.Group();
+scene.add(batchRoot);
+const soloMeshes = [];              // 不参与合批的独立 Mesh（地板/窗/灯罩/地毯）
+let batchMeshes = [];
+let selected = null;
+let onBatchesRebuilt = null;
+
+function objOf(name, grp) {
+  let o = objByName.get(name);
+  if (!o) { o = { name, parts: [], mat: null, mesh: null, grp: grp || 'static' }; objByName.set(name, o); objects.push(o); }
+  return o;
+}
+
+/* 加一个部件（几何已经烘进世界坐标）。
+   带索引的几何一律转成非索引：合批要求同一个桶里所有几何属性布局一致，
+   而 BoxGeometry 带索引、ExtrudeGeometry 不带 —— 混在同一个桶里
+   mergeGeometries 会直接返回 null，那一桶的东西就整体消失。 */
+function pushGeo(g, mat, name, grp) {
+  const meters = !!g.userData.uvMeters;      // toNonIndexed 不复制 userData，先记下来
+  if (g.index) g = g.toNonIndexed();
+  const o = objOf(name || '物体', grp);
+  if (meters) o.uvMeters = true;
+  if (!o.mat) o.mat = mat;
+  o.parts.push(g);
+  return o;
+}
+
+/* 独立 Mesh：不投射阴影的平面、发光面这类不适合合批的，单独挂在场景上，
+   但仍然作为一个物体参与选中。 */
+function solo(mesh, name) {
+  const o = objOf(name);
+  o.mesh = mesh; o.mat = mesh.material;
+  mesh.userData.obj = o;
+  soloMeshes.push(mesh);
+  scene.add(mesh);
+  return o;
+}
+
+const box = (w, h, d, mat, x, y, z, name, grp) => {
+  const g = new THREE.BoxGeometry(w, h, d);
+  g.translate(x, y, z);
+  pushGeo(g, mat, name, grp);
+};
+/* 背墙被窗洞拆成四块以后，每块 box 的 UV 都是从 0 到 1，
+   贴图和宏观噪声在块与块的边界上会错位，夜里打灯时墙上会出现几条竖直接缝。
+   这里按整面墙的世界坐标重算 UV，四块拼回去就当成一整张画布。 */
+const boxWall = (w, h, d, mat, x, y, z, name) => {
+  const g = new THREE.BoxGeometry(w, h, d);
+  g.translate(x, y, z);
+  const p = g.attributes.position, uv = g.attributes.uv;
+  for (let i = 0; i < p.count; i++) {
+    uv.setXY(i, (p.getX(i) + 5.8) / 11.6, p.getY(i) / 3.6);
+  }
+  uv.needsUpdate = true;
+  pushGeo(g, mat, name);
+};
+
+/* 倒角盒：直角边在真实世界里几乎不存在。
+   面板都有 2~5mm 的倒角/圆角，光打上去沿边会亮起一条细高光，
+   这条边就是"像实物"和"像纸盒"的分界。低模全靠它撑。
+   做法：圆角矩形沿 z 挤出 + 前后各一层斜面，合起来还是个盒子，
+   但 12 条棱全部变成斜面，法线在边上连续衰减。 */
+function bevelBox(w, h, d, r) {
+  if (r <= 0) return new THREE.BoxGeometry(w, h, d);   // 半径给 0 就退化成硬边盒
+  const b = Math.min(r, Math.min(w, h, d) * 0.45);
+  const rr = Math.min(b * 1.6, Math.min(w, h) * 0.25);
+  const s2 = new THREE.Shape();
+  const hw = w / 2 - rr, hh = h / 2 - rr;
+  s2.moveTo(-hw, -h / 2);
+  s2.lineTo(hw, -h / 2);  s2.quadraticCurveTo(w / 2, -h / 2, w / 2, -hh);
+  s2.lineTo(w / 2, hh);   s2.quadraticCurveTo(w / 2, h / 2, hw, h / 2);
+  s2.lineTo(-hw, h / 2);  s2.quadraticCurveTo(-w / 2, h / 2, -w / 2, hh);
+  s2.lineTo(-w / 2, -hh); s2.quadraticCurveTo(-w / 2, -h / 2, -hw, -h / 2);
+  const g = new THREE.ExtrudeGeometry(s2, {
+    depth: Math.max(d - 2 * b, 1e-3),
+    bevelEnabled: true, bevelSize: b, bevelThickness: b,
+    bevelSegments: 2, curveSegments: 3, steps: 1
+  });
+  g.translate(0, 0, -(d - 2 * b) / 2);
+  return g;
+}
+
+/* 三维值噪声（JS 版，给几何起伏用） */
+function vn3(x, y, z) {
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+  const u = x - xi, v = y - yi, s = z - zi;
+  const su = u * u * (3 - 2 * u), sv = v * v * (3 - 2 * v), ss = s * s * (3 - 2 * s);
+  const h = (a, b, c) => {
+    let n = (a * 374761393 + b * 668265263 + c * 1442695041) | 0;
+    n = (n ^ (n >> 13)) * 1274126277;
+    return ((n ^ (n >> 16)) >>> 0) / 4294967296;
+  };
+  const l = (a, b, t) => a + (b - a) * t;
+  return l(
+    l(l(h(xi, yi, zi), h(xi + 1, yi, zi), su), l(h(xi, yi + 1, zi), h(xi + 1, yi + 1, zi), su), sv),
+    l(l(h(xi, yi, zi + 1), h(xi + 1, yi, zi + 1), su), l(h(xi, yi + 1, zi + 1), h(xi + 1, yi + 1, zi + 1), su), sv),
+    ss);
+}
+
+/* 软垫：细分盒 → 先"充气"成圆角盒，再沿外向法线鼓一圈。
+   直接拿方块当坐垫，贴什么布都像砖头——布的体积感来自"中间鼓、边缘收"，
+   而且有了这个弧度，织纹法线才有东西可咬，掠射角的绒光才出得来。
+   r 是圆角半径，bulge 是面中心的额外鼓出量（米）。 */
+function pillowBox(w, h, d, r, bulge = 0.03, seg = 6, wrinkle = 0) {
+  const g = new THREE.BoxGeometry(w, h, d, seg, Math.max(2, seg >> 1), seg);
+  const p = g.attributes.position, uv = g.attributes.uv, nrm = g.attributes.normal;
+  const hw = Math.max(w / 2 - r, 1e-4), hh = Math.max(h / 2 - r, 1e-4), hd = Math.max(d / 2 - r, 1e-4);
+  const ax = w * 0.5, ay = h * 0.5, az = d * 0.5;
+  for (let i = 0; i < p.count; i++) {
+    let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+
+    /* UV 必须按"米"重算。BoxGeometry 给的是每个面 0~1，一块 3m 宽的靠背
+       和一块 0.3m 的扶手会得到同样的 UV —— 贴图在靠背上被横向拉伸 4 倍，
+       织纹直接变成一片竖条纹。ExtrudeGeometry 原本恰好是按米给的，
+       换成细分盒之后这层得自己补回来。
+
+       面朝哪个轴要用**几何自带的法线**判断，不能用"坐标占半宽的比例"。
+       盒面顶点在圆角处理前本来就是 ±w/2、±h/2 这种满值，比例判定会把
+       圆角过渡带上的顶点判给相邻的面 —— 于是每个棱边都出现一条
+       UV 轴翻转的"拉伸带"（织纹在那儿被压成一片光板）。
+       法线是逐面恒定的 (0,0,±1) 之类，判定绝对可靠。 */
+    const anx = Math.abs(nrm.getX(i)), any = Math.abs(nrm.getY(i)), anz = Math.abs(nrm.getZ(i));
+    if (anx > any && anx > anz) uv.setXY(i, z, y);
+    else if (any > anz) uv.setXY(i, x, z);
+    else uv.setXY(i, x, y);
+
+    /* 把盒面点投影到内缩盒，再沿该方向推出 r —— 得到精确的圆角盒 */
+    const cx = Math.max(-hw, Math.min(hw, x));
+    const cy = Math.max(-hh, Math.min(hh, y));
+    const cz = Math.max(-hd, Math.min(hd, z));
+    let dx = x - cx, dy = y - cy, dz = z - cz;
+    const L = Math.hypot(dx, dy, dz) || 1;
+    dx /= L; dy /= L; dz /= L;
+    /* 鼓包：取"离得最近的那两个轴"做衰减——面中心处这两个值都接近 0，
+       鼓到最大；越靠边角越大，鼓包归零。注意不能用"法线轴的余弦"，
+       表面点的法线轴坐标恰好是满值，那样算出来处处为 0，白算一场。 */
+    const tx = Math.abs(x) / ax, ty = Math.abs(y) / ay, tz = Math.abs(z) / az;
+    const lo = [tx, ty, tz].sort((a, b) => a - b);
+    const b = bulge * (1 - lo[0] * lo[0]) * (1 - lo[1] * lo[1]);
+    /* 褶皱：布不是真空压出来的，面上总有起伏。放在几何里而不是贴图里，
+       因为它会真实改变轮廓与明暗梯度——贴图法线在正对光的时候几乎看不见。
+       位移沿当前面的外向法线，两层噪声（一层大波浪、一层小碎褶）。 */
+    let wob = 0;
+    if (wrinkle > 0) {
+      wob = (vn3(x * 4.2, y * 4.2, z * 4.2) - 0.5) * wrinkle
+          + (vn3(x * 11.0, y * 11.0, z * 11.0) - 0.5) * wrinkle * 0.45;
+    }
+    p.setXYZ(i, cx + dx * (r + b + wob), cy + dy * (r + b + wob), cz + dz * (r + b + wob));
+  }
+  p.needsUpdate = true;
+  uv.needsUpdate = true;
+  g.computeVertexNormals();
+  /* 标记：这件几何的 uv 已经是"米"。上材质时要靠这个判断 repeat 该怎么算。 */
+  g.userData.uvMeters = true;
+  return g;
+}
+
+/* 底座 */
+box(12.4, 0.6, 10.4, M.base, 0, -0.31, 0, '底座');
+
+/* 地板（单独一张，不参与合批：平面不需要投射阴影） */
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 9.6), M.floor);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+const floorObj = solo(floor, '地板');
+/* 木料是 autoScale：一格几米取决于"这块面本身多大"，而平面 uv 是 0~1。
+   所以地板材质必须等物体建好、量出 uvM 之后再建 —— 上面 M.floor 那份只是占位。
+   板宽取 40cm = 木料自己的一块料宽（size[1]），这样一条板的年轮是完整的；
+   板长取 1.9m 而不是 1.6m，故意跟料长错开半块，缝两边的木纹不会对上，
+   看起来才像"每块板锯自不同的料"。 */
+M.floor = makeMat(MAT_BY_ID.oak, { pat: 'plank', patO: { ...PAT_DEF.plank, len: 1.9, wid: .40 } }, floorObj);
+floor.material = M.floor;
+floorObj.mat = M.floor;
+
+/* 两面墙（背墙 z=-4.86，左墙 x=-5.86）—— 只留两面，形成切角。
+   背墙必须真的"开洞"：原来是一整块 box，窗只是贴在墙上的发光面，
+   所以太阳一旦放到窗外，光会被整面墙挡死，只能把光源挪进室内伪造光斑
+   （代价是窗框永远不会在地面投影）。这里拆成四块拼出窗洞，
+   同材质仍然合并成一个批次，不多一个 draw call。 */
+boxWall(2.0, 3.6, 0.24, M.wallWarm, -4.8, 1.8, -4.86, '墙 · 窗洞左侧');
+boxWall(5.2, 3.6, 0.24, M.wallWarm, 3.2, 1.8, -4.86, '墙 · 窗洞右侧');
+boxWall(4.4, 0.75, 0.24, M.wallWarm, -1.6, 0.375, -4.86, '墙 · 窗洞下方');
+boxWall(4.4, 0.45, 0.24, M.wallWarm, -1.6, 3.375, -4.86, '墙 · 窗洞上方');
+box(0.24, 3.6, 9.6, M.wallCool, -5.86, 1.8, 0, '墙 · 左墙');
+
+/* 背墙上的窗（发光面 + 窗框） */
+const winMat = new THREE.MeshStandardMaterial({ color: '#0d1420', emissive: '#cfe2ff', emissiveIntensity: 1.55, roughness: 1 });
+const win = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 2.4), winMat);
+win.position.set(-1.6, 1.95, -4.72);
+solo(win, '窗 · 发光面');
+box(4.7, 0.1, 0.12, M.metal, -1.6, 3.18, -4.7, '窗框 · 上');
+box(4.7, 0.1, 0.12, M.metal, -1.6, 0.72, -4.7, '窗框 · 下');
+box(0.1, 2.5, 0.12, M.metal, -3.95, 1.95, -4.7, '窗框 · 左');
+box(0.1, 2.5, 0.12, M.metal, 0.75, 1.95, -4.7, '窗框 · 右');
+/* 窗棂：竖中挺 + 横档，把整块白面切成四格，才像窗 */
+box(0.07, 2.4, 0.1, M.metal, -1.6, 1.95, -4.68, '窗棂 · 竖');
+box(4.4, 0.07, 0.1, M.metal, -1.6, 1.95, -4.68, '窗棂 · 横');
+
+/* 地毯
+   一张没有厚度的面：省掉一圈侧壁和底板，毯面与地板之间不额外加遮蔽。 */
+const rm = new THREE.Mesh(new THREE.PlaneGeometry(RUG.hx * 2, RUG.hz * 2), M.rug);
+rm.rotation.x = -Math.PI / 2; rm.position.set(RUG.cx, 0.015, RUG.cz);
+rm.receiveShadow = true;
+const rugObj = solo(rm, '地毯');
+/* 地毯材质是 M 里那份占位（makeMat 时还没有物体），uPatUvSize 停在默认的 [3,3]。
+   图案的格内位移按"米"换算，这个尺寸错了条纹 / 板条就会错宽 —— 补一次。 */
+setPattern(M.rug, 'rugEdge', null, rugObj);
+
+/* 落地灯 */
+const poleMat = new THREE.MeshStandardMaterial({ color: '#c9a15c', roughness: .4, metalness: .7 });
+const poleGeo = new THREE.CylinderGeometry(0.035, 0.045, 1.7, 16);
+poleGeo.translate(3.6, 0.85, 2.2);
+pushGeo(poleGeo, poleMat, '落地灯 · 灯杆');
+
+const shadeMat = new THREE.MeshStandardMaterial({ color: '#ffe3bd', emissive: '#ffbe7a', emissiveIntensity: 1.5, roughness: 1, side: THREE.DoubleSide });
+const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.34, 0.36, 24, 1, true), shadeMat);
+shade.position.set(3.6, 1.78, 2.2);
+solo(shade, '落地灯 · 灯罩');
+
+/* 绿植：七根锥体合成一个物体，选中时整株一起换材质 */
+const leafMat = new THREE.MeshStandardMaterial({ color: '#3f6b3a', roughness: .85 });
+for (let i = 0; i < 7; i++) {
+  const g = new THREE.ConeGeometry(0.1, 0.9, 6);
+  g.rotateZ((rnd() - .5) * .7);
+  g.rotateX((rnd() - .5) * .7);
+  g.translate(4.4 + (rnd() - .5) * .3, 0.85 + rnd() * .3, -1.2 + (rnd() - .5) * .3);
+  pushGeo(g, leafMat, '绿植 · 叶子');
+}
+
+/* ================= 合批 =================
+   同一材质实例的几何合成一个 Mesh。合并时顺便记下每个物体占的三角形区间
+   [s, e)，射线打中第 n 个三角形就能反查是哪个物体 —— 不用把物体拆成独立 Mesh。 */
+function rebuildBatches() {
+  for (const m of batchMeshes) { batchRoot.remove(m); m.geometry.dispose(); }
+  batchMeshes = [];
+
+  const byMat = new Map();
+  for (const o of objects) {
+    if (o.mesh || !o.mat || !o.parts.length) continue;
+    let b = byMat.get(o.mat);
+    if (!b) byMat.set(o.mat, b = { geos: [], ranges: [], tri: 0 });
+    let n = 0;
+    for (const g of o.parts) { b.geos.push(g); n += g.attributes.position.count / 3; }
+    b.ranges.push({ s: b.tri, e: b.tri + n, obj: o });
+    b.tri += n;
+  }
+
+  for (const [mat, b] of byMat) {
+    const merged = mergeGeometries(b.geos, false);
+    if (!merged) { console.warn('合批失败：', mat.type); continue; }
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData.ranges = b.ranges;
+    batchRoot.add(mesh);
+    batchMeshes.push(mesh);
+  }
+  if (onBatchesRebuilt) onBatchesRebuilt();
+}
+
+/* ================= 家具（可重建）=================
+   家具单独一批：参数变化时重建只丢 grp==='furn' 的物体，墙和窗框不动。
+   圆角半径不再是可调项，固定成下面这个常量——它是几何参数，
+   每次改都得重建整组家具，作为实时滑杆既卡顿又没多少可看性。 */
+const FURN_R = 0.028;                   // 家具圆角半径（m）
+const potMat = new THREE.MeshStandardMaterial({ color: '#7a5a3e', roughness: .9 });
+
+let wrinkleK = 1;                       // 褶皱总强度，改完重建家具
+function buildFurniture() {
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const o = objects[i];
+    if (o.grp !== 'furn') continue;
+    if (selected === o) select(null);
+    o.parts.forEach(g => g.dispose());
+    objects.splice(i, 1);
+    objByName.delete(o.name);
+  }
+
+  const bx = (w, h, d, mat, x, y, z, name) => {
+    const g = bevelBox(w, h, d, FURN_R);
+    g.translate(x, y, z);
+    pushGeo(g, mat, name, 'furn');
+  };
+
+  /* 沙发：坐垫/靠背/扶手/两个坐垫。
+     座椅部分一律用软垫几何——布料的"软"有一半是形状给的，
+     直角方块贴再好的布也像包了纸。 */
+  const pb = (w, h, d, mat, x, y, z, rMul, bulge, seg, wrinkle, name) => {
+    const g = pillowBox(w, h, d, Math.max(FURN_R * rMul, 1e-3), bulge, seg, wrinkle);
+    g.translate(x, y, z);
+    pushGeo(g, mat, name, 'furn');
+  };
+  pb(3.0, 0.55, 1.15, M.fabric, -1.2, 0.28, 2.5, 1.6, 0.014, 8, 0.004 * wrinkleK, '沙发 · 座箱');
+  pb(3.0, 0.75, 0.28, M.fabric, -1.2, 0.72, 3.0, 2.4, 0.040, 14, 0.010 * wrinkleK, '沙发 · 靠背');
+  pb(0.28, 0.62, 1.15, M.fabric, -2.62, 0.5, 2.5, 2.0, 0.030, 10, 0.006 * wrinkleK, '沙发 · 左扶手');
+  pb(0.28, 0.62, 1.15, M.fabric, 0.22, 0.5, 2.5, 2.0, 0.030, 10, 0.006 * wrinkleK, '沙发 · 右扶手');
+  pb(1.35, 0.16, 1.0, M.fabric, -1.9, 0.63, 2.45, 2.0, 0.034, 12, 0.009 * wrinkleK, '沙发 · 坐垫 左');
+  pb(1.35, 0.16, 1.0, M.fabric, -0.5, 0.63, 2.45, 2.0, 0.034, 12, 0.009 * wrinkleK, '沙发 · 坐垫 右');
+
+  /* 茶几：台面 + 四条腿 */
+  bx(1.5, 0.1, 0.8, M.woodDark, -1.2, 0.42, 1.1, '茶几 · 台面');
+  bx(0.08, 0.42, 0.08, M.woodDark, -1.85, 0.21, 0.78, '茶几 · 腿 1');
+  bx(0.08, 0.42, 0.08, M.woodDark, -0.55, 0.21, 0.78, '茶几 · 腿 2');
+  bx(0.08, 0.42, 0.08, M.woodDark, -1.85, 0.21, 1.42, '茶几 · 腿 3');
+  bx(0.08, 0.42, 0.08, M.woodDark, -0.55, 0.21, 1.42, '茶几 · 腿 4');
+
+  /* 矮柜 + 花盆 */
+  bx(2.2, 0.7, 0.55, M.woodDark, 2.6, 0.35, -4.4, '矮柜');
+  bx(0.5, 0.5, 0.5, potMat, 4.4, 0.25, -1.2, '花盆');
+
+  rebuildBatches();
+}
+buildFurniture();
+
+/* IBL 强度逐材质设置（0.160 没有 scene.environmentIntensity 这个口子） */
+scene.traverse(o => {
+  if (o.material && 'envMapIntensity' in o.material) o.material.envMapIntensity = ENV_INTENSITY;
+});
+
+/* ================= 灯光 ================= */
+const hemi = new THREE.HemisphereLight('#ece7de', '#7a6045', 0.34);
+scene.add(hemi);
+
+/* 太阳必须放在窗外。之前它在 z=-3.9（室内），窗棂在它背后，
+   所以窗框永远不可能在地板上投影——那块"窗光"其实只是方向光被墙挡出来的
+   阴影边界，形状和窗户毫无关系，这也是光照看起来别扭的根源。 */
+/* 太阳的角度决定"这片光长什么样"，比强度重要得多。
+   之前光几乎垂直于窗户射进来，地面得到一个铺满大半个房间的浅色大方块——
+   几何上没错，但看上去像贴了一层灰膜，因为光斑大到没有形状。
+   压低仰角、从左侧斜射进来之后，窗框的影子在地面上拉成一道斜的光楔，
+   房间的深度立刻出来了：近处亮、远处暗、柜子有影子。 */
+const sun = new THREE.DirectionalLight('#ffd9a4', 1.75);
+sun.position.set(-6.5, 4.2, -9.0);
+sun.target.position.set(-1.0, 0.3, 1.6);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.03;
+scene.add(sun); scene.add(sun.target);
+
+/* 阴影相机不能用固定 ±9。正交视锥是沿光线方向看的，房间 11.6×9.6 斜着投过去
+   比 ±9 大，超界部分的采样会被 clamp 到贴图边缘，结果在地面和墙上切出一条
+   笔直的硬分界（就是那条横贯整个场景的对角线）。这里按包围盒实测收紧：
+   既不裁切，也不把分辨率浪费在房间外面。 */
+function fitShadow(light, box, pad = 0.6) {
+  const m = new THREE.Matrix4().lookAt(light.position, light.target.position, new THREE.Vector3(0, 1, 0));
+  m.setPosition(light.position);
+  m.invert();
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < 8; i++) {
+    v.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).applyMatrix4(m);
+    x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x);
+    y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y);
+    z0 = Math.min(z0, v.z); z1 = Math.max(z1, v.z);
+  }
+  const c = light.shadow.camera;
+  c.left = x0 - pad; c.right = x1 + pad;
+  c.bottom = y0 - pad; c.top = y1 + pad;
+  c.near = Math.max(0.5, -z1 - pad);
+  c.far = -z0 + pad;
+  c.updateProjectionMatrix();
+  light.shadow.needsUpdate = true;
+  return c;
+}
+fitShadow(sun, new THREE.Box3(new THREE.Vector3(-6.2, -0.7, -5.15), new THREE.Vector3(6.1, 3.8, 5.0)));
+
+/* 落地灯用聚光灯，不用点光源。
+   点光源带阴影要渲 6 个方向（立方体贴图）＝ 场景多提交 6 遍；
+   聚光灯只有 1 张阴影图。灯罩本来就把光挡在上面，看不出区别。 */
+const lamp = new THREE.SpotLight('#ffb072', 26, 13, 1.38, 0.8, 2);
+lamp.position.set(3.6, 1.62, 2.2);
+lamp.target.position.set(3.3, 0, 1.9);
+lamp.castShadow = true;
+lamp.shadow.mapSize.set(1024, 1024);
+lamp.shadow.camera.near = 0.4;
+lamp.shadow.camera.far = 14;
+lamp.shadow.bias = -0.0012;
+lamp.shadow.normalBias = 0.02;
+scene.add(lamp); scene.add(lamp.target);
+
+/* 窗户本身要当光源用。
+   只有一个方向光的话，光只会从"一个点"射进来，墙面明暗过渡是一条直线，
+   布料只会有一个方向的明暗——这就是"纸片感"的来源。
+   真实窗户是一整块 4.4×2.4 m 的发光面，从不同角度照到每个像素。
+   RectAreaLight 不给阴影（正好，谁也不想给面光源渲阴影），成本很低，
+   但它带来的柔和横向过渡是别的手段换不来的。 */
+RectAreaLightUniformsLib.init();
+const winLight = new THREE.RectAreaLight('#fff0dc', 9.0, 4.4, 2.4);
+winLight.position.set(-1.6, 1.95, -4.5);
+winLight.lookAt(-1.6, 1.15, 2.0);
+scene.add(winLight);
+
+const fill = new THREE.PointLight('#c2d2ff', 1.2, 20, 2);
+fill.position.set(0.5, 2.6, -3.2);
+scene.add(fill);
+
+/* ================= 浮尘 =================
+   之前对比时漏掉的那一层：画面里那些缓慢飘动的小亮点是真粒子，
+   不是后期噪点。做"像尘"而不是"像星空"，靠三件事：
+     1. 只被光照到的才亮——窗光锥里 + 灯附近，其余近乎全黑；
+     2. 极慢：主漂移 2~6cm/s，再叠一层 20~40 秒周期的摆动，看十几秒才挪一点；
+     3. 每颗自己的明暗呼吸相位，不允许整片一起闪。
+   CPU 每帧零开销：位置全在顶点着色器里算，绕着房间盒取模循环。 */
+
+const dustU = {
+  uTime: { value: 0 },
+  uCamPos: { value: new THREE.Vector3() },
+  uSunDir: { value: new THREE.Vector3(0, 0.3, -1).normalize() },
+  uSunK: { value: 1 },
+  uAmb: { value: 1 },
+  uLampPos: { value: new THREE.Vector3() },
+  uLampK: { value: 0 },
+  uSizeScale: { value: 1400 },
+  uColor: { value: new THREE.Color(1.0, 0.97, 0.92) },
+  uGain: { value: 0.16 },     // 整体亮度
+  uSizeMul: { value: 1 },     // 点径倍率
+  uSpeedMul: { value: 1 },    // 漂移速度倍率（不影响明暗呼吸）
+  /* 景深参数：和合成那边同一套，尘要自己算焦外大小 */
+  uDofOn: { value: 1 },
+  uFocus: { value: 6 },
+  uAperture: { value: 1.6 },
+  uMaxCoC: { value: 7.0 }
+};
+
+const DUST_N = 700;
+let dustMat = null, dustPoints = null;
+{
+  /* 与雾用同一个房间盒：尘只存在于房间里，不会飘到窗外去 */
+  const LO = new THREE.Vector3(-5.70, 0.03, -4.70);
+  const HI = new THREE.Vector3(5.76, 3.56, 4.76);
+  const pos = new Float32Array(DUST_N * 3);
+  const vel = new Float32Array(DUST_N * 3);
+  const sd = new Float32Array(DUST_N);
+  const sz = new Float32Array(DUST_N);
+
+  for (let i = 0; i < DUST_N; i++) {
+    pos[i * 3] = LO.x + rnd() * (HI.x - LO.x);
+    pos[i * 3 + 1] = LO.y + rnd() * (HI.y - LO.y);
+    pos[i * 3 + 2] = LO.z + rnd() * (HI.z - LO.z);
+    /* 速度 2~6cm/s。竖直分量略偏上：屋里有热气，尘长期是往上浮的，
+       全给 0 均值的话飘起来像无重力。 */
+    const sp = 0.02 + rnd() * 0.04;
+    vel[i * 3] = (rnd() - 0.5) * sp * 2.0;
+    vel[i * 3 + 1] = (rnd() - 0.38) * sp;
+    vel[i * 3 + 2] = (rnd() - 0.5) * sp * 2.0;
+    sd[i] = rnd();
+    /* 真实灰尘 1~5mm，但 2cm 以外投影就不到 1 像素了。
+       这里放大到 14~40mm：不是物理正确，是让远处也能读出"一点点亮"。 */
+    sz[i] = 0.014 + rnd() * 0.026;
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('aVel', new THREE.BufferAttribute(vel, 3));
+  g.setAttribute('aSeed', new THREE.BufferAttribute(sd, 1));
+  g.setAttribute('aSize', new THREE.BufferAttribute(sz, 1));
+
+  dustMat = new THREE.ShaderMaterial({
+    uniforms: dustU,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,          // 不写深度，尘不能互相遮挡
+    depthTest: true,            // 但要被沙发、墙挡住
+    vertexShader: /* glsl */`
+      attribute vec3 aVel;
+      attribute float aSeed;
+      attribute float aSize;
+
+      uniform float uTime;
+      uniform vec3 uCamPos;
+      uniform vec3 uSunDir;
+      uniform float uSunK;
+      uniform float uAmb;
+      uniform vec3 uLampPos;
+      uniform float uLampK;
+      uniform float uSizeScale;
+      uniform float uSizeMul;
+      uniform float uSpeedMul;
+      uniform float uGain;
+      uniform float uDofOn;
+      uniform float uFocus;
+      uniform float uAperture;
+      uniform float uMaxCoC;
+      varying float vAlpha;
+      varying float vFlat;
+
+      const vec3 LO = vec3(-5.70, 0.03, -4.70);
+      const vec3 HI = vec3( 5.76, 3.56,  4.76);
+
+      /* 与体积雾同一套解析遮挡：从尘粒朝太阳走，看是否穿过窗口矩形。
+         尘的亮暗和光柱必须同源，各写一套的话两者会错位。 */
+      float windowMask(vec3 p) {
+        if (abs(uSunDir.z) < 0.001) return 0.0;
+        float t = (-4.72 - p.z) / uSunDir.z;
+        if (t <= 0.0) return 0.0;
+        vec3 h = p + uSunDir * t;
+        float mx = smoothstep(-3.98, -3.73, h.x) * (1.0 - smoothstep(0.53, 0.78, h.x));
+        float my = smoothstep(0.70, 0.94, h.y) * (1.0 - smoothstep(2.94, 3.20, h.y));
+        return mx * my;
+      }
+
+      void main() {
+        float t = uTime;
+        float td = uTime * uSpeedMul;
+
+        vec3 p = position + aVel * td;
+        /* 摆动周期 20~40 秒、幅度 18cm：房间里本来就没有匀速直线运动的尘，
+           都是被气流推着走一段、停一下、再拐个弯。 */
+        p += vec3(
+          sin(td * 0.16 + aSeed * 43.1),
+          sin(td * 0.11 + aSeed * 71.7) * 0.6,
+          cos(td * 0.14 + aSeed * 27.3)
+        ) * 0.18;
+        /* 出了这个面就从对面进来。1~2px 的点没有人会看见它"瞬移"。 */
+        p = mod(p - LO, HI - LO) + LO;
+
+        /* 贴近盒面的尘渐隐，免得被裁成半个圆 */
+        vec3 e = min(p - LO, HI - p);
+        float edge = smoothstep(0.0, 0.28, min(min(e.x, e.z), e.y));
+
+        /* 亮度来源一：窗光锥（乘相位，逆光时最亮——尘是散射体，
+           顺着光看才看得见，侧面看几乎不可见）。
+           来源二：灯的近场，夜里就靠这一项。 */
+        vec3 vd = normalize(p - uCamPos);
+        float cosT = dot(vd, uSunDir);
+        float phase = 0.30 + 2.2 * pow(max(cosT, 0.0), 6.0);
+        float lampNear = max(0.0, 1.0 - length(p - uLampPos) / 2.6);
+        /* 基础项只给 0.05：没有光直射的尘只能靠环境光散射，本来就该几乎看不见。
+           全部给 0.14 时，暗角里也有一片等亮的小白点，看着像下雪而不是浮尘。 */
+        float lit = 0.03 * uAmb + windowMask(p) * uSunK * phase + lampNear * lampNear * uLampK;
+        /* 逐颗差异：大小相近、亮度全同的一群点会被眼睛认成噪点图案 */
+        lit *= 0.55 + 0.9 * aSeed;
+
+        /* 明暗呼吸：周期 8~25 秒、幅度 ±18%。
+           原来 0.5~1.8 rad/s（3.5~12 秒一个来回）、幅度 ±45%，
+           2400 颗点各闪各的，整片空气像在"滋滋"跳。真实的尘只随气流慢慢变亮变暗。 */
+        float twk = 0.82 + 0.18 * sin(t * (0.15 + aSeed * 0.45) + aSeed * 40.0);
+
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+
+        /* 世界尺寸 → 像素：H/2 / tan(fov/2) / 深度 */
+        float pxSize = aSize * uSizeMul * uSizeScale / max(-mv.z, 0.25);
+        /* 口径：尘永远是一团软斑，不做"刀锐的小白点"。
+           两个毛病都出在"点太小"上——
+             1) 1~2px 的点在像素中心之间飘，覆盖率会在一格和两格之间翻倍、
+                亮度跟着翻倍再减半，于是整片空气"滋滋"闪；
+             2) 这么小的硬点交给景深的 16 个抽样去打，只有落在点上的那两三个
+                抽样取得到它，十几颗点围成一朵"花"，尘一飘花就在画面上跳。
+           最小给到 5.5px 的软斑：子像素位置再也影响不到覆盖率，景深抽样
+           落在斑上哪儿都一样。放大后按面积压暗，总光量基本不变。 */
+        const float MIN_PX = 2.8;
+        float areaK = clamp(pow(pxSize / MIN_PX, 1.2), 0.08, 1.0);
+        /* 贴到镜头前的尘不成形，渐隐掉 */
+        float nearFade = smoothstep(0.10, 0.55, -mv.z);
+
+        vAlpha = clamp(lit * twk * uGain, 0.0, 1.0) * edge * areaK * nearFade;
+        float dpx = clamp(pxSize, MIN_PX, 9.0);
+        vFlat = clamp(dpx / MIN_PX - 1.0, 0.0, 1.0);
+
+        /* 焦外：尘自己算弥散圆。
+           尘不写深度（depthWrite=false），合成那趟查到的深度是它背后的墙，
+           拿墙的深度去糊尘会糊错地方。这里用尘自己的视距算 coc，
+           直接把点画成焦外该有的大小。
+           直径给到 3×coc 而不是 2×：合成的抽样点间距约 coc/3，光斑必须
+           明显大于这个间距，16 个抽样叠起来才会连成一片，不然还是散点。
+           面积按比例压暗（指数 0.6 而不是 2：完全守恒的话焦外的尘就看不见了）。 */
+        if (uDofOn > 0.5) {
+          float vz = max(-mv.z, 0.05);
+          float coc = clamp(abs(vz - uFocus) / vz * uAperture, 0.0, 1.0) * uMaxCoC;
+          float blurPx = min(max(coc * 3.0, dpx), 32.0);
+          if (blurPx > dpx) {
+            vAlpha *= pow((dpx * dpx) / (blurPx * blurPx), 0.6);
+            /* 画大之后必须换成"平顶圆盘"的亮度分布：
+               小点用的中心亮、边缘渐隐的形状，放大后中心仍然亮十几倍，
+               合成的抽样落在中心的那几颗亮、落在外圈的暗，就还是一圈散点。
+               平顶盘上抽样落在哪都一样，才是真正的焦外光斑。 */
+            vFlat = max(vFlat, clamp(blurPx / dpx - 0.5, 0.0, 1.0));
+            dpx = blurPx;
+          }
+        }
+        gl_PointSize = dpx;
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform vec3 uColor;
+      varying float vAlpha;
+      varying float vFlat;
+      void main() {
+        /* 圆形软边。直接画方点就是满屏小方块，一眼假。 */
+        vec2 c = gl_PointCoord - 0.5;
+        float d2 = dot(c, c);
+        if (d2 > 0.25) discard;
+        float soft = smoothstep(0.25, 0.02, d2);   // 合焦的小尘：中心亮
+        float disc = smoothstep(0.25, 0.185, d2);  // 焦外：平顶圆盘，边缘 1px 收边
+        float a = mix(soft, disc, vFlat);
+        gl_FragColor = vec4(uColor * (a * vAlpha), 1.0);
+      }
+    `
+  });
+
+  dustPoints = new THREE.Points(g, dustMat);
+  dustPoints.frustumCulled = false;   // 位置在着色器里改，包围盒不可信
+  scene.add(dustPoints);
+
+  /* 点直径换算要用当前绘制缓冲的高度和相机 fov，窗口变了得跟着变 */
+  scene.userData.updateDustScale = () => {
+    const h = renderer.getDrawingBufferSize(new THREE.Vector2()).y;
+    dustU.uSizeScale.value = (h * 0.5) / Math.tan(camera.fov * 0.5 * Math.PI / 180);
+  };
+  scene.userData.updateDustScale();
+}
+
+/* 灯光预设 */
+function setTime(t) {
+  if (t === 'day') {
+    /* 太阳挪到窗外后，室内只有窗洞那一片被直射，其余全靠环境光撑。
+       没有 GI 的时候必须把天光给足，否则墙面会黑成一片死灰。 */
+    hemi.intensity = 1.7; hemi.color.set('#b9d2ff');
+    sun.intensity = 2.6; sun.color.set('#d6e6ff');
+    lamp.intensity = 20; lamp.color.set('#ffb072');
+    fill.intensity = 1.4; fill.color.set('#7fa8ff');
+    winMat.emissive.set('#cfe2ff'); winMat.emissiveIntensity = 1.55;
+    renderer.toneMappingExposure = 1.0;
+    scene.background.set('#0a0c11');
+  } else if (t === 'dusk') {
+    hemi.intensity = .55; hemi.color.set('#8fa6d8');
+    sun.intensity = 1.9; sun.color.set('#ff9b5e');
+    lamp.intensity = 34; lamp.color.set('#ffa055');
+    fill.intensity = 1.2; fill.color.set('#5f7fd0');
+    winMat.emissive.set('#ffb884'); winMat.emissiveIntensity = .7;
+    renderer.toneMappingExposure = 1.05;
+    scene.background.set('#0b0a10');
+  } else {
+    hemi.intensity = .12; hemi.color.set('#3c5285');
+    sun.intensity = .22; sun.color.set('#4a63a8');
+    lamp.intensity = 48; lamp.color.set('#ffb066');
+    fill.intensity = .8; fill.color.set('#3f5fb0');
+    /* 夜里窗外是"深蓝的夜"，不是一块发光的白板。
+       原来 0.5 的冷白自发光在暗房里特别扎眼，像灯箱。 */
+    winMat.emissive.set('#1b2740'); winMat.emissiveIntensity = .5;
+    renderer.toneMappingExposure = 1.15;
+    scene.background.set('#07080d');
+  }
+}
+setTime('day');
+
+/* ================= 后期：手写轻量管线 =================
+   一帧的固定开销，从"场景提交十几次 + 四趟全分辨率"压到：
+     场景 1 趟（深度顺带产出） + 阴影 2 趟 + AO 半分辨率 + 雾 1/4 分辨率
+     + 合成 1 趟 + 辉光（半分辨率起算） + 输出 1 趟
+   关键动作：不再单独渲深度、不再让 AO 组件重画一遍场景、雾和辉光都降采样。 */
+
+const composer = new EffectComposer(renderer);
+
+/* 给合成用的两个缓冲都挂上深度纹理：
+   场景主渲染写深度时顺带就填好了，不需要额外一趟 */
+function attachDepth(rt, w, h) {
+  const dt = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
+  dt.minFilter = dt.magFilter = THREE.NearestFilter;
+  rt.depthTexture = dt;
+}
+{
+  const s = renderer.getDrawingBufferSize(new THREE.Vector2());
+  attachDepth(composer.renderTarget1, s.x, s.y);
+  attachDepth(composer.renderTarget2, s.x, s.y);
+  composer.addPass(new RenderPass(scene, camera));
+}
+
+/* ---------- 通用：渲染到固定缩放的独立缓冲，不交换读写 ---------- */
+class ScaledPass extends Pass {
+  constructor(shaderObjs, scale) {
+    super();
+    this.scale = scale;
+    this.needsSwap = false;          // 只产出自己的纹理，不动主缓冲
+    this.uniforms = shaderObjs.uniforms;
+    this.material = new THREE.ShaderMaterial({
+      uniforms: this.uniforms,
+      vertexShader: shaderObjs.vertexShader,
+      fragmentShader: shaderObjs.fragmentShader,
+      depthTest: false, depthWrite: false, blending: THREE.NoBlending
+    });
+    this.fsQuad = new FullScreenQuad(this.material);
+    this.rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+  }
+  setSize(w, h) {
+    this.rt.setSize(Math.max(1, Math.round(w * this.scale)), Math.max(1, Math.round(h * this.scale)));
+  }
+  render(renderer, writeBuffer, readBuffer) {
+    const prev = renderer.getRenderTarget();
+    renderer.setRenderTarget(this.rt);
+    const u = this.uniforms;
+    if (u.uRes) u.uRes.value.set(this.rt.width, this.rt.height);
+    if (u.uProjScale) u.uProjScale.value = 0.5 * this.rt.height / Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5);
+    if (u.tDiffuse) u.tDiffuse.value = readBuffer.texture;
+    if (u.uDepth) u.uDepth.value = readBuffer.depthTexture;
+    this.fsQuad.render(renderer);
+    renderer.setRenderTarget(prev);
+  }
+}
+
+const QUAD_VERT = `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+/* ---------- AO：半分辨率，只吃深度 ----------
+   上一版用的是 SSAOPass，它会为每个像素重画一遍"法线通道"和"颜色通道"——
+   等于把整个场景又提交两次。这里只用深度缓冲，法线由相邻像素的深度反解，
+   于是零额外场景提交。 */
+const AOShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uDepth: { value: null },
+    uVP: { value: new THREE.Matrix4() },
+    uCamPos: { value: new THREE.Vector3() },
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uProjScale: { value: 1 },
+    uRadius: { value: 0.62 },
+    uStrength: { value: 2.6 }
+  },
+  vertexShader: QUAD_VERT,
+  fragmentShader: `
+    uniform sampler2D uDepth;
+    uniform mat4 uVP;
+    uniform vec3 uCamPos;
+    uniform vec2 uRes;
+    uniform float uProjScale;
+    uniform float uRadius;
+    uniform float uStrength;
+    varying vec2 vUv;
+
+    const float SKY = 0.99999;
+
+    /* uVP = camWorld * projInv，预先在 CPU 乘好。
+       原来每个采样点都要做两次 mat4 乘法，半分辨率 × 16 次采样就是
+       每帧几百万次多余的矩阵乘，合并成一个能直接省一半。 */
+    vec3 wpos(vec2 uv, float d) {
+      vec4 c = vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+      vec4 v = uVP * c;
+      v /= v.w;
+      return v.xyz;
+    }
+
+    void main() {
+      float d = texture2D(uDepth, vUv).x;
+      if (d >= SKY) { gl_FragColor = vec4(1.0); return; }
+
+      vec2 t = 1.0 / uRes;
+      float dL = texture2D(uDepth, vUv - vec2(t.x, 0.0)).x;
+      float dR = texture2D(uDepth, vUv + vec2(t.x, 0.0)).x;
+      float dD = texture2D(uDepth, vUv - vec2(0.0, t.y)).x;
+      float dU = texture2D(uDepth, vUv + vec2(0.0, t.y)).x;
+
+      vec3 cam = uCamPos;
+      vec3 p = wpos(vUv, d);
+      vec3 toCam = cam - p;
+
+      /* 法线重建：只在"深度更接近本像素"的那一侧取差分。
+         固定用右/上邻点的话，邻点一旦跨到前景或背景（物体轮廓、桌腿、
+         灯杆这些一两像素宽的地方全是这种情况），叉乘出来的法线会整
+         个翻向，于是沿着轮廓出现一圈错位的假暗边——就是虚影的来源。 */
+      vec3 dx = vec3(0.0), dy = vec3(0.0);
+      if (dR < SKY && abs(dR - d) <= abs(d - dL))  dx = wpos(vUv + vec2(t.x, 0.0), dR) - p;
+      else if (dL < SKY)                            dx = p - wpos(vUv - vec2(t.x, 0.0), dL);
+
+      if (dU < SKY && abs(dU - d) <= abs(d - dD))  dy = wpos(vUv + vec2(0.0, t.y), dU) - p;
+      else if (dD < SKY)                            dy = p - wpos(vUv - vec2(0.0, t.y), dD);
+
+      vec3 n;
+      if (length(dx) < 1e-5 || length(dy) < 1e-5) {
+        /* 退化（细到一个像素的轮廓）：用视线方向兜底。
+           这里宁可漏算遮蔽，也不要在几何边上画出不存在的暗边 */
+        n = normalize(toCam);
+      } else {
+        n = normalize(cross(dx, dy));
+        if (dot(n, toCam) < 0.0) n = -n;
+      }
+
+      float dist0 = max(length(toCam), 1e-3);
+
+      /* 沿法线把采样起点抬离表面。共面的邻点会因为深度量化误差算出
+         一个极小正点积，这些误差在平面上按采样环半径累积，就会画出一
+         圈圈同心条纹（沙发顶面那种"拉链"纹就是这么来的） */
+      vec3 origin = p + n * 0.012;
+
+      const int STEPS = 12;          // 有抖动 + 高斯收尾，12 个就够，再上去只涨开销
+      const float RANGE = 1.5;          // 采样半径上限 = uRadius * RANGE
+      float rmax = uRadius * RANGE;
+
+      /* 抖动采样起点：固定螺旋在低分辨率下会留下规则的环状纹，
+         逐像素抖一下就把这些纹路变成均匀噪点，再被后面的模糊抹掉 */
+      float jit = fract(sin(dot(vUv, vec2(12.9898, 78.233))) * 43758.5453);
+      float occ = 0.0;
+
+      for (int i = 0; i < STEPS; i++) {
+        float fi = float(i) + jit;
+        float a = 2.3999632 * fi;                     // 黄金角，采样点自然散开
+        float r = sqrt((fi + 0.5) / float(STEPS)) * uRadius;
+        float px = r * uProjScale / dist0;             // 世界半径 → 屏幕像素
+        vec2 uv2 = vUv + vec2(cos(a), sin(a)) * px * t;
+
+        float d2 = texture2D(uDepth, uv2).x;
+        if (d2 >= SKY) continue;
+
+        vec3 v = wpos(uv2, d2) - origin;
+        float dl = length(v);
+
+        /* 跨界样本（落到别的物体或背景上）：当作"未遮蔽"，直接跳过。
+           分母仍然是满 STEPS，所以轮廓处的像素不会因为丢样本而整圈变亮 */
+        if (dl < 1e-4 || dl > rmax) continue;
+
+        float nd = max(0.0, dot(n, v / dl));          // 同一平面上的点 nd≈0，不会自遮蔽
+        occ += nd * (1.0 - dl / rmax);                // 线性衰减，边界连续
+      }
+      occ /= float(STEPS);
+
+      float ao = 1.0 - clamp(occ * uStrength, 0.0, 1.0);
+      gl_FragColor = vec4(ao, ao, ao, 1.0);
+    }
+  `
+};
+
+/* ---------- 体积雾 + 窗口光轴：1/4 分辨率 ----------
+   雾是低频信号，降到 1/4 分辨率再双线性放大，肉眼几乎无差；
+   而这个着色器是全屏最贵的一个（每像素 8 步 × 3 层噪声），降到 1/16 像素量等于省 16 倍。 */
+const FogShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uDepth: { value: null },
+    uProjInv: { value: new THREE.Matrix4() },
+    uCamWorld: { value: new THREE.Matrix4() },
+    uSunDir: { value: new THREE.Vector3(0, -0.4, 1).normalize() },
+    uSunColor: { value: new THREE.Color('#d6e6ff') },
+    uDensity: { value: 0.012 },
+    uShaftGain: { value: 0.16 },
+    uUniform: { value: 0.45 },
+    uTime: { value: 0 }
+  },
+  vertexShader: QUAD_VERT,
+  fragmentShader: `
+    uniform sampler2D uDepth;
+    uniform mat4 uProjInv;
+    uniform mat4 uCamWorld;
+    uniform vec3 uSunDir;
+    uniform vec3 uSunColor;
+    uniform float uDensity;
+    uniform float uShaftGain;
+    uniform float uUniform;
+    uniform float uTime;
+    varying vec2 vUv;
+
+    /* Henyey-Greenstein 相位函数（g=0 时归一化为 1）。
+       真实空气的散射有强烈方向性：朝光源看时前向散射最强，这就是丁达尔
+       效应——"光柱"只在逆光时才看得见。我们原来各向同性，任何角度看都
+       一样亮，所以永远像蒙了一层灰，而不是一束光。 */
+    float phaseHG(float c, float g) {
+      float g2 = g * g;
+      return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * c, 1e-3), 1.5);
+    }
+
+    float hash31(vec3 p) {      p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
+      p *= 17.0;
+      return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+    }
+    float vnoise(vec3 p) {
+      vec3 i = floor(p);
+      vec3 f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(
+        mix(mix(hash31(i),                hash31(i + vec3(1,0,0)), f.x),
+            mix(hash31(i + vec3(0,1,0)),  hash31(i + vec3(1,1,0)), f.x), f.y),
+        mix(mix(hash31(i + vec3(0,0,1)),  hash31(i + vec3(1,0,1)), f.x),
+            mix(hash31(i + vec3(0,1,1)),  hash31(i + vec3(1,1,1)), f.x), f.y),
+        f.z);
+    }
+    float fbm3(vec3 p) {
+      float a = 0.5, s = 0.0;
+      for (int i = 0; i < 3; i++) { s += a * vnoise(p); p *= 2.03; a *= 0.5; }
+      return s;
+    }
+
+    /* 解析遮挡：从 p 朝太阳走，看这条射线是否穿过窗口矩形。
+       过渡带宽度就是"半影"：窗口离墙有厚度，边缘的光本来就会柔开一点，
+       但不能柔太多 —— 超过 0.4m 时整束光从侧面看就糊成一团没边界的白，
+       再叠上噪声，只剩"一团一团的雾"。这里收到 0.25m 左右，
+       光锥的斜边才有个能看出来的轮廓。 */
+    float windowMask(vec3 p) {
+      if (abs(uSunDir.z) < 0.001) return 0.0;
+      float t = (-4.72 - p.z) / uSunDir.z;
+      if (t <= 0.0) return 0.0;
+      vec3 h = p + uSunDir * t;
+      float mx = smoothstep(-3.98, -3.73, h.x) * (1.0 - smoothstep(0.53, 0.78, h.x));
+      float my = smoothstep(0.70, 0.94, h.y) * (1.0 - smoothstep(2.94, 3.20, h.y));
+      return mx * my;
+    }
+
+    /* 房间的体积盒：地板 11.6×9.6、墙高 3.6。-x / -z 两面是墙（正好落在盒边界上），
+       +x / +z 和顶上是被剖开的开口。雾只在这个盒子里存在——所以它不会
+       糊到房间外面的空气里，也不会把整张画面蒙成一层灰。 */
+    vec2 roomBox(vec3 o, vec3 d) {
+      vec3 lo = vec3(-5.74, 0.0, -4.74);
+      vec3 hi = vec3( 5.80, 3.60, 4.80);
+      /* 视线分量接近 0 时 1/0 会出 inf，再乘上 (lo-o) 就是 NaN。
+         给分量垫一个极小的正偏移，方向不变，结果只是 ±1e5 的进出距离。 */
+      vec3 den = d + step(abs(d), vec3(1e-5)) * 1e-5;
+      vec3 inv = 1.0 / den;
+      vec3 ta = (lo - o) * inv;
+      vec3 tb = (hi - o) * inv;
+      vec3 tn = min(ta, tb);
+      vec3 tf = max(ta, tb);
+      return vec2(max(max(tn.x, tn.y), tn.z), min(min(tf.x, tf.y), tf.z));
+    }
+
+    void main() {
+      float d = texture2D(uDepth, vUv).x;
+      vec3 cam = (uCamWorld * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+
+      vec4 clip = vec4(vUv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+      vec4 view = uProjInv * clip;
+      view /= view.w;
+      vec3 world = (uCamWorld * vec4(view.xyz, 1.0)).xyz;
+
+      vec3 ray = world - cam;
+      float dist = length(ray);
+      ray /= max(dist, 1e-4);
+
+      /* 只在"房间的体积盒"里步进，而不是从相机一路走过来。
+         相机默认站在房间外十几米，按老写法 min(dist, 9.0) 走的那 9 米
+         全落在空气里，一步都没踏进房间——光轴恒等于 0，雾也只剩几个千分点，
+         开关当然"没区别"。现在先求视线与盒子的进出点，只在盒内积分：
+         不管相机退多远，穿进房间的那一段一定被采到。 */
+      vec2 tb = roomBox(cam, ray);
+      float t0 = max(tb.x, 0.0);
+      float t1 = min(tb.y, dist);
+      if (t1 <= t0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+
+      float span = t1 - t0;
+      const int STEPS = 16;
+      float stepLen = span / float(STEPS);
+
+      float dens = 0.0;
+      float shaft = 0.0;
+
+      /* 逐像素抖动起点。
+         16 个等距采样会让所有像素都在同样的距离上取值，叠起来就是一条条
+         灰白色的"层"。抖一下起点，层就摊成均匀细噪，再被 1/4 分辨率放大糊掉。 */
+      float jit = fract(sin(dot(vUv, vec2(12.9898, 78.233))) * 43758.5453);
+      vec3 p = cam + ray * (t0 + stepLen * jit);
+
+      for (int i = 0; i < STEPS; i++) {
+        p += ray * stepLen;
+        /* 噪声尺度跟步长同量级（步长 ~0.6m，周期 ~1m）：
+           尺度再大就成 "墙上的霉斑"，再小就只剩纯噪点。 */
+        float n = fbm3(p * 0.95 + vec3(0.0, uTime * 0.02, uTime * 0.015));
+        float heightFall = exp(-max(p.y, 0.0) * 0.30);
+        dens  += n * heightFall * stepLen;
+        /* 光轴要"竖着的丝"，不能是均匀的一团。给光轴单独采一次
+           各向异性的噪声：水平频率高、竖直频率低，糊出来就是一根根
+           纵向的雾缕——真实的丁达尔光束就是这种被拉长的结构。
+           这里只用一层噪声（不是 fbm），否则每步的采样量翻倍。
+           再取三次方：太阳仰角只有 18°、窗口又大，整间屋子几乎都落在
+           光的锥体里，用一次方的话每个像素都在加亮，加出来就是均匀的灰。
+           压成三次方之后，只有最浓的那几缕雾才发光，明暗结构才出得来。 */
+        float vs = vnoise(p * vec3(2.1, 0.45, 2.1) + vec3(0.0, uTime * 0.05, uTime * 0.03));
+        /* 均匀度：噪声项与"实心"项按 uUniform 插值。
+           0 = 全是雾缕（明暗分明、一团一团），1 = 完全不调制，
+           光柱就只剩窗口几何挡出来的那一片亮区，轮廓最清楚。
+           实心项取 0.32 而不是 1.0：value noise 三次方的均值大约就是这个量级，
+           这样拖滑杆时整体亮度基本不变，变的只有"结构"，不会一路糊成白墙。 */
+        float shaftN = mix(pow(vs, 3.0), 0.32, uUniform);
+        shaft += windowMask(p) * shaftN * stepLen;    // 先按路径积分，下面再归一
+      }
+
+      dens  *= uDensity;
+      /* 光轴按"盒内路径长度"取平均，而不是直接积分。
+         积分的话，站在屋里正对窗户时视线在光锥里要走七八米，
+         退了十几米从外面看只穿过两三米——同一个参数，前者糊成白墙，
+         后者几乎看不见。取平均以后，亮度只跟"这一缕雾有多浓"有关，
+         远近视角都稳，剩下的方向感交给下面的相位函数去表达。 */
+      shaft = shaft / max(span, 1.0) * uShaftGain;
+      /* 光束是"雾滴把阳光散射到眼睛里"，所以它的强度必须正比于雾的浓度：
+         浓度为 0 时空气里没有可散射的东西，光柱也该跟着消失（否则拖到 0
+         雾没了、光束还挂在那里，等于两个参数各说各话）。
+         除以 0.012（脚本里的默认浓度）让基准点不动，默认观感和以前一致；
+         上限压到 3 倍，免得浓度拉满时光柱糊成一片白。 */
+      shaft *= clamp(uDensity / 0.012, 0.0, 3.0);
+
+      /* 贴脸的雾要淡出：相机在雾里也看不到"眼前"的雾滴，
+         这一步同时把近景放大后的块状痕迹压掉。
+         这里用"到表面的距离"，不是从相机到盒子入口的距离。 */
+      float nearFade = smoothstep(0.7, 3.8, t1);
+
+      float f = (1.0 - exp(-dens)) * nearFade;
+      /* 光轴要跟"均匀雾"拉开差距：均匀雾只给一点点空气感，
+         亮起来的部分必须集中在窗光路径上，否则整屏一起亮，就是滤镜。
+         透射衰减按盒内中点算：光穿过空气会变弱，远处光柱不该和近处一样亮。
+         最后乘相位：逆光（视线朝太阳）时前向散射最强，背光时几乎看不见——
+         这一步是"雾"变成"光柱"的关键。 */
+      float trans = exp(-(t0 + span * 0.5) * 0.018);
+      /* uSunDir 是"从 target 指向太阳"，而 ray 是相机→场景。
+         逆光看窗时两者同向，此时才是前向散射最强的地方。 */
+      float cosT = dot(ray, uSunDir);
+      float ph = phaseHG(cosT, 0.35);
+      /* 线性项给均匀的"整束都在发光"，幂项把核心提亮，
+         这样光柱有亮芯、边缘又能柔和地散开。 */
+      float g = (shaft + pow(shaft, 1.7) * 0.75) * nearFade * trans * ph;
+
+      /* 不用 alpha 传数据！R = 雾浓度，G = 光束强度，A 固定 1。
+         半浮点缓冲里 alpha 通道在部分设备/驱动上读回来是失效值，
+         而颜色通道（AO 用的就是 R）验证过可靠。 */
+      gl_FragColor = vec4(f, g, 0.0, 1.0);
+    }
+  `
+};
+
+const aoPass = new ScaledPass(AOShader, 0.5);
+composer.addPass(aoPass);
+
+const fogPass = new ScaledPass(FogShader, 0.25);
+composer.addPass(fogPass);
+
+/* ---------- 合成：雾混合 + AO 相乘，两件事一趟做完 ---------- */
+const CompositeShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    tFog: { value: null },
+    tAO: { value: null },
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uAOTexel: { value: new THREE.Vector2(1 / 640, 1 / 400) },
+    uFogTexel: { value: new THREE.Vector2(1 / 320, 1 / 200) },
+    uAOStrength: { value: 1.0 },
+    uFogOn: { value: 1.0 },
+    uHaze: { value: new THREE.Color('#20242e') },   // 空气本身的颜色
+    uGlowTint: { value: new THREE.Color('#d6e6ff') },// 光束颜色 = 太阳色
+    uDepth: { value: null },
+    uNear: { value: 0.1 },
+    uFar: { value: 200 },
+    uDofOn: { value: 1 },
+    uFocus: { value: 6 },
+    uAperture: { value: 1.6 },
+    uMaxCoC: { value: 7.0 }
+  },
+  vertexShader: QUAD_VERT,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform sampler2D tFog;
+    uniform sampler2D tAO;
+    uniform vec2 uRes;
+    uniform vec2 uAOTexel;
+    uniform vec2 uFogTexel;
+    uniform float uAOStrength;
+    uniform float uFogOn;
+    uniform vec3 uHaze;
+    uniform vec3 uGlowTint;
+    uniform sampler2D uDepth;
+    uniform float uNear;
+    uniform float uFar;
+    uniform float uDofOn;
+    uniform float uFocus;
+    uniform float uAperture;
+    uniform float uMaxCoC;
+    varying vec2 vUv;
+    #include <packing>
+
+    void main() {
+      vec3 base = texture2D(tDiffuse, vUv).rgb;
+
+      /* 雾：R 是被遮住多少，G 是要加多少光束。
+         关掉雾通道时 RT 里还留着上一帧的内容，所以必须在这里乘开关，
+         否则按钮点了等于没点。
+
+         雾缓冲是 1/4 分辨率 + 逐像素抖动，放大后颗粒会被抻成 4x4 的
+         方块，看着像脏点。这里按雾自己的 texel 做 5 抽样把它抹成柔和
+         渐变——光轴本身是低频信号，这一步不会伤到边缘。 */
+      vec2 ft = uFogTexel;
+      vec2 fg = (
+           texture2D(tFog, vUv                          ).rg * 0.36
+         + texture2D(tFog, vUv + vec2( ft.x,  ft.y)).rg * 0.16
+         + texture2D(tFog, vUv + vec2(-ft.x,  ft.y)).rg * 0.16
+         + texture2D(tFog, vUv + vec2( ft.x, -ft.y)).rg * 0.16
+         + texture2D(tFog, vUv + vec2(-ft.x, -ft.y)).rg * 0.16
+      ) * uFogOn;
+
+      /* 半分辨率 AO 放大后会有阶梯。这里按 AO 缓冲自己的像素大小取四个
+         对角 + 中心做一次模糊：阶梯在 45° 方向最明显，对角采样比十字更
+         有效，而且采样次数和原来一样（5 次），不额外花钱。
+         步长必须用 AO 自己的 texel——用主图尺寸只会糊掉半个 AO 像素。 */
+      vec2 t = uAOTexel;
+      float ao = texture2D(tAO, vUv).r * 0.36
+               + texture2D(tAO, vUv + vec2( t.x,  t.y)).r * 0.16
+               + texture2D(tAO, vUv + vec2(-t.x,  t.y)).r * 0.16
+               + texture2D(tAO, vUv + vec2( t.x, -t.y)).r * 0.16
+               + texture2D(tAO, vUv + vec2(-t.x, -t.y)).r * 0.16;
+
+      /* AO 先乘进颜色，雾最后叠。
+         顺序有物理含义：AO 说的是"这个表面收到的环境光少了多少"，
+         雾说的是"表面和镜头之间那段空气散射进来的光"——两者不在一个图层上，
+         让 AO 去压暗雾是错的（转角处会连空气一起变黑）。
+         这个顺序也是下面景深能正确处理 AO 的前提。 */
+      vec3 composed = base * mix(1.0, ao, uAOStrength);
+      composed = composed * (1.0 - fg.r) + uHaze * fg.r + uGlowTint * fg.g;
+
+      /* ---------- 景深 ----------
+         真机镜头是"焦点处锐、前后按距离渐糊"。没做这层时，房间像
+         一张透视投影图：近处沙发和窗外远景一样锐利，眼睛立刻觉得假。
+
+         弥散圆：|dist - focus| / dist，再乘光圈。除以 dist 是关键——
+         同样的失焦量，远处物体在画面上本来就小，模糊半径也该小。
+         模糊核用黄金角螺旋铺满圆盘（10 抽样），比十字/方格更不像鬼影。 */
+      if (uDofOn > 0.5) {
+        float d = texture2D(uDepth, vUv).x;
+        float viewZ = -perspectiveDepthToViewZ(d, uNear, uFar);
+        float coc = abs(viewZ - uFocus) / max(viewZ, 0.05);
+        coc = clamp(coc * uAperture, 0.0, 1.0) * uMaxCoC;
+
+        if (coc > 0.4) {
+          vec2 rad = vec2(coc) / max(uRes, vec2(1.0));
+          vec3 sum = base;
+          float wsum = 1.0;
+          /* 黄金角螺旋本身是固定图案：一颗 1~2px 的亮点被这些固定位置采样，
+             就摊成一朵"雪花"。给每个像素随机转一个起始角度，
+             同样的采样数，图案变成噪点，不再聚成星芒。 */
+          float rnd = fract(sin(dot(vUv, vec2(12.9898, 78.233))) * 43758.5453);
+          float rot = rnd * 6.2831853;
+          /* 采样必须取 LOD 0（原图）：
+             这段在 if (coc > 0.4) 里，是非一致控制流，隐式导数不可靠。
+             小亮点被"抽成花"的问题不在这里解决——浮尘在自己的顶点着色器里
+             按同一套公式预先画成了焦外该有的大小（见 dust 的 uFocus/uAperture），
+             这里采到的已经是一团软光斑，不是一颗 2px 的硬点。 */
+          for (int i = 0; i < 16; i++) {
+            float fi = float(i);
+            float ang = fi * 2.39996323 + rot;
+            float rr = sqrt((fi + 0.5) / 16.0);
+            vec2 off = vec2(cos(ang), sin(ang)) * rr * rad;
+            sum += textureLod(tDiffuse, vUv + off, 0.0).rgb;
+            wsum += 1.0;
+          }
+          vec3 blurC = sum / wsum;
+
+          /* ---------- 焦外也要有 AO ----------
+             这里必须乘 AO，而且必须乘"和弥散圆一样大的那片区域的平均 AO"。
+             原始做法是 17 份权重里只有中心那 1 份带 AO，焦外的 AO 被稀释成
+             1/17——画面越虚，转角越淡，表现出来就是"一开景深，AO 就没了"
+             （实测 AO 贡献从 4.3 掉到 1.7）。
+
+             最准的做法是每个抽样各乘各的 AO，但全屏 16 次额外取样在软渲染上
+             要 +40ms。AO 本身是低频量，只要取到"这个弥散圆范围内的平均值"就够，
+             所以固定取 4 个方向 + 已有的中心 5 取样平均即可：
+             开销只有 4 次，也不会像 mip 方案那样让关掉景深时也白付一笔
+             mipmap 重建（实测 +26ms/帧）。 */
+          vec2 ar = rad * 0.55;
+          float aoB = ao
+                    + texture2D(tAO, vUv + vec2( cos(rot), sin(rot)) * ar).r
+                    + texture2D(tAO, vUv + vec2(-sin(rot), cos(rot)) * ar).r
+                    + texture2D(tAO, vUv - vec2( cos(rot), sin(rot)) * ar).r
+                    + texture2D(tAO, vUv - vec2(-sin(rot), cos(rot)) * ar).r;
+          blurC *= mix(1.0, aoB * 0.2, uAOStrength);
+
+          /* 雾只加一次，不逐抽样算：雾是极低频的量，跟着抽样走十七遍
+             只是把同一个雾色平均十七遍，白花钱。 */
+          blurC = blurC * (1.0 - fg.r) + uHaze * fg.r + uGlowTint * fg.g;
+          /* 按 coc 混合，而不是全量替换：边缘那一圈不至于突然"跳"进模糊 */
+          composed = mix(composed, blurC, smoothstep(0.4, 1.6, coc));
+        }
+      }
+
+      gl_FragColor = vec4(composed, 1.0);
+    }
+  `
+};
+/* 合成这一趟要多做一件事：把深度绑成"这一帧场景实际渲进去的那张缓冲"的深度。
+   composer 的两张缓冲是乒乓的，RenderPass 永远渲进当前的 readBuffer，
+   所以深度必须跟着 readBuffer 走；写死成 renderTarget1 的话，
+   隔一帧就拿上一帧的深度去做 AO/景深（相机一动就对不上）。 */
+class DepthAwarePass extends ShaderPass {
+  render(renderer, writeBuffer, readBuffer, deltaTime, maskActive) {
+    if (this.uniforms.uDepth) this.uniforms.uDepth.value = readBuffer.depthTexture;
+    super.render(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
+  }
+}
+const composite = new DepthAwarePass(CompositeShader);
+composite.uniforms.tFog.value = fogPass.rt.texture;
+composite.uniforms.tAO.value = aoPass.rt.texture;
+composer.addPass(composite);
+
+/* ---------- 辉光：全分辨率 → 半分辨率起算 ----------
+   UnrealBloomPass 内部从 resolution/2 开始逐级降采样，
+   把它的基准分辨率砍半，五级金字塔的像素量直接省 4 倍。 */
+/* 参数是"收紧"过的：strength 0.42 / radius 0.35 时，五级金字塔会把
+   窗光糊满整面墙（实测画面平均亮度里 29% 来自辉光），整张图像起了雾。
+   现在只让窗、灯这类远超阈值的像素出晕，半径收窄到贴着光源。 */
+const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.26, 0.16, 0.80);
+const bloomSetSize = UnrealBloomPass.prototype.setSize;
+bloom.setSize = function (w, h) {
+  bloomSetSize.call(this, Math.max(1, Math.round(w * 0.5)), Math.max(1, Math.round(h * 0.5)));
+};
+composer.addPass(bloom);
+
+/* ---------- 调色分级 ----------
+   放在 OutputPass 之前、线性空间里做。顺序是有讲究的：
+   曝光/对比/色温属于"拍摄阶段"，应该在色调映射（ACES）之前施加，
+   映射完再调就变成了对已经压缩过的曲线做二次弯折，高光会直接截断。
+
+   全部参数归零时这一通道等于没开（uOn=0 时原样透传）。 */
+const GradeShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uOn: { value: 1 },
+    uExposure: { value: 0.93 },
+    uContrast: { value: 1.06 },
+    uSaturation: { value: 0.95 },
+    uTemp: { value: 0.0 },
+    uLift: { value: 0.024 },
+    uVignette: { value: 0.28 }
+  },
+  vertexShader: QUAD_VERT,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uOn;
+    uniform float uExposure;
+    uniform float uContrast;
+    uniform float uSaturation;
+    uniform float uTemp;
+    uniform float uLift;
+    uniform float uVignette;
+    varying vec2 vUv;
+
+    const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+    void main() {
+      vec3 col = texture2D(tDiffuse, vUv).rgb;
+
+      if (uOn > 0.5) {
+        col *= uExposure;
+
+        /* 色温：正数偏暖（提红压蓝），负数偏冷。系数压得很小，
+           0.18 的位移已经是很明显的"黄昏"和"阴天"的区别了。 */
+        col *= vec3(1.0 + uTemp * 0.18, 1.0 + uTemp * 0.02, 1.0 - uTemp * 0.18);
+
+        /* 对比围绕 0.18 中灰转——这是 18% 灰卡在线性空间的亮度，
+           围着它转，中间调不动，只拉开亮暗两头。 */
+        col = (col - 0.18) * uContrast + 0.18;
+
+        /* 抬阴影：给暗部垫一层起来，同时保住纯黑（用 1-luma 加权） */
+        float l = dot(col, LUMA);
+        col += uLift * (1.0 - smoothstep(0.0, 0.55, l));
+
+        /* 饱和：往自身亮度上插值 */
+        l = dot(col, LUMA);
+        col = mix(vec3(l), col, uSaturation);
+
+        /* 暗角：二次方衰减，比 CSS 的径向渐变好控制，
+           而且能跟着画面亮度走（暗部不会被压死） */
+        vec2 q = vUv - 0.5;
+        float vig = 1.0 - uVignette * dot(q, q) * 1.5;
+        col *= clamp(vig, 0.0, 1.0);
+
+        col = max(col, 0.0);
+      }
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+};
+const grade = new ShaderPass(GradeShader);
+composer.addPass(grade);
+const outputPass = new OutputPass();
+composer.addPass(outputPass);
+
+/* ★ 全屏通道一律关掉深度测试 / 深度写入。
+   这是"整个画面一直在闪"的根因：
+   为了让 AO / 体积雾 / 景深能读到深度，composer 的两张缓冲（乒乓用的那两张）
+   都挂了 DepthTexture。ShaderPass / OutputPass 的全屏方片默认
+   depthTest = true、depthWrite = true，而方片的 z 在 NDC 0 → 深度 0.5，
+   缓冲里留着的是上一帧场景的深度。第一帧场景远（深度 > 0.5）方片能过，
+   方片自己又把 0.5 写进了深度缓冲；下一帧同一张缓冲再画时 0.5 < 0.5 不成立，
+   整屏片元全被深度测试丢掉——而 ShaderPass 在画之前已经把目标 clear 成黑色了，
+   于是画布整帧全黑。缓冲乒乓一次，就黑一次：看上去就是画面一直在暗一下亮一下。
+   全屏方片本来就不需要深度，关掉之后每帧都完整覆盖，抖动消失。 */
+composer.passes.forEach(p => {
+  const mats = [p.material, p.fsQuad && p.fsQuad.material, p._fsQuad && p._fsQuad.material];
+  mats.forEach(m => { if (m && m.isMaterial) { m.depthTest = false; m.depthWrite = false; } });
+});
+
+/* 让合成器按真实绘制缓冲尺寸工作。
+   注意：composer.setSize() 内部会自己乘一次像素比，外面再乘就变成平方，
+   在高分屏上会多渲染好几倍像素。正确的做法是传 CSS 尺寸 + setPixelRatio。 */
+function composerResize() {
+  const pr = renderer.getPixelRatio();
+  composer.setPixelRatio(pr);
+  composer.setSize(innerWidth, innerHeight);   // 这一步会级联调用每个 pass 的 setSize
+  composite.uniforms.uRes.value.set(Math.round(innerWidth * pr), Math.round(innerHeight * pr));
+  /* AO 和雾的 texel 都要按它们自己的缓冲算，不能用主图尺寸 */
+  composite.uniforms.uAOTexel.value.set(1 / aoPass.rt.width, 1 / aoPass.rt.height);
+  composite.uniforms.uFogTexel.value.set(1 / fogPass.rt.width, 1 / fogPass.rt.height);
+  if (scene.userData.updateDustScale) scene.userData.updateDustScale();
+  /* 深度纹理不再在这里绑：合成 pass 每帧自己从 readBuffer 上取（见 DepthAwarePass） */
+  composite.uniforms.uNear.value = camera.near;
+  composite.uniforms.uFar.value = camera.far;
+}
+composerResize();
+
+/* ================= 交互 =================
+   面板由数据生成：一个特性 = 一节 <details>，里面若干条滑杆。
+   加参数只要在 SPEC 里加一行，不用动 HTML。 */
+const $ = id => document.getElementById(id);
+
+$('fold').onclick = () => {
+  const c = $('ui').classList.toggle('collapsed');
+  $('fold').textContent = c ? '展开' : '收起';
+};
+
+const ctl = (host, label, min, max, step, val, fmt, apply) => {
+  const w = document.createElement('div');
+  w.className = 'ctl';
+  w.innerHTML = `<div class="lab"><span>${label}</span><b></b></div>` +
+                `<input type="range" min="${min}" max="${max}" step="${step}" value="${val}">`;
+  const b = w.querySelector('b'), inp = w.querySelector('input');
+  const upd = () => { const v = parseFloat(inp.value); b.textContent = fmt(v); apply(v); };
+  inp.addEventListener('input', upd);
+  host.appendChild(w);
+  upd();
+  return inp;
+};
+
+/* 勾选框。旋转 90° 这类"是/否"用滑杆很别扭，单独做一个。
+   注意用 change 而不是 input：checkbox 的 input 事件在部分浏览器里不触发。 */
+const chk = (host, label, val, apply) => {
+  const w = document.createElement('label');
+  w.className = 'chk';
+  w.innerHTML = `<input type="checkbox"${val ? ' checked' : ''}><span>${label}</span>`;
+  const inp = w.querySelector('input');
+  inp.addEventListener('change', () => apply(inp.checked));
+  host.appendChild(w);
+  return inp;
+};
+
+/* 颜色选择。原生 <input type="color"> 在暗底面板上是一块灰白方块，
+   所以把控件本身藏掉，只留色块和十六进制文本，点哪儿都能弹取色器。
+   用 input 事件（拖动取色器时连续触发），拖的过程中材质实时变。 */
+const clr = (host, label, val, apply) => {
+  const w = document.createElement('label');
+  w.className = 'clr';
+  w.innerHTML = `<i style="background:${val}"></i><span>${label}</span><b>${val.toUpperCase()}</b>` +
+                `<input type="color" value="${val}">`;
+  const inp = w.querySelector('input'), sw = w.querySelector('i'), tx = w.querySelector('b');
+  inp.addEventListener('input', () => {
+    sw.style.background = inp.value; tx.textContent = inp.value.toUpperCase();
+    apply(inp.value);
+  });
+  host.appendChild(w);
+  return inp;
+};
+
+const panel = (title, rows, open = false) => {
+  const d = document.createElement('details');
+  d.className = 'sec';
+  if (open) d.open = true;
+  d.innerHTML = `<summary><span>${title}</span></summary>`;
+  const box = document.createElement('div');
+  d.appendChild(box);
+  $('panels').appendChild(d);
+  rows.forEach(r => ctl(box, ...r));
+};
+
+/* ---------- 各特性开关 ---------- */
+let aoOn = true, bloomOn = true, gradeOn = true, dofOn = true;
+let fogOn = true, dustOn = true, envOn = true;
+
+const aoU = aoPass.uniforms, fogU = fogPass.uniforms;
+const cU = composite.uniforms, gU = grade.uniforms;
+
+$('ao').onclick = e => {
+  aoOn = !aoOn;
+  cU.uAOStrength.value = aoOn ? 1 : 0;
+  aoPass.enabled = aoOn;
+  e.currentTarget.classList.toggle('on', aoOn);
+};
+$('bloom').onclick = e => {
+  bloomOn = !bloomOn; bloom.enabled = bloomOn;
+  e.currentTarget.classList.toggle('on', bloomOn);
+};
+$('grade').onclick = e => {
+  gradeOn = !gradeOn; gU.uOn.value = gradeOn ? 1 : 0;
+  e.currentTarget.classList.toggle('on', gradeOn);
+};
+$('dof').onclick = e => {
+  dofOn = !dofOn; cU.uDofOn.value = dofOn ? 1 : 0;
+  e.currentTarget.classList.toggle('on', dofOn);
+};
+$('fog').onclick = e => {
+  fogOn = !fogOn;
+  fogPass.enabled = fogOn;
+  cU.uFogOn.value = fogOn ? 1 : 0;
+  e.currentTarget.classList.toggle('on', fogOn);
+};
+$('dust').onclick = e => {
+  dustOn = !dustOn; dustPoints.visible = dustOn;
+  e.currentTarget.classList.toggle('on', dustOn);
+};
+$('env').onclick = e => {
+  envOn = !envOn;
+  scene.environment = envOn ? envTex : null;
+  e.currentTarget.classList.toggle('on', envOn);
+};
+
+/* 顶栏"材质"开关：所有打过补丁的材质同步改 uniform。
+   第一帧之前 userData.shader 还不存在（要等编译），applyDetail 里判空跳过即可——
+   默认值本来就已经从 patchSurface 传进去了。
+   单个材质的密度/强度/开关在右侧面板，见 buildMatParams。 */
+const syncSurface = () => patchMats.forEach(applyDetail);
+$('detail').onclick = e => {
+  detailOn = !detailOn; syncSurface();
+  e.currentTarget.classList.toggle('on', detailOn);
+};
+
+/* ---------- 参数滑杆 ---------- */
+panel('AO · 环境光遮蔽', [
+  ['强度', 0, 2, .02, 1, v => v.toFixed(2), v => { cU.uAOStrength.value = aoOn ? v : 0; }],
+  ['采样半径', .15, 1.6, .02, .62, v => v.toFixed(2) + ' m', v => { aoU.uRadius.value = v; }],
+]);
+
+panel('辉光 Bloom', [
+  ['强度', 0, 1.2, .01, .26, v => v.toFixed(2), v => { bloom.strength = v; }],
+  ['半径', 0, 1, .01, .16, v => v.toFixed(2), v => { bloom.radius = v; }],
+  ['阈值', 0, 2, .01, .80, v => v.toFixed(2), v => { bloom.threshold = v; }],
+]);
+
+panel('调色分级', [
+  ['曝光', .3, 2.4, .02, .93, v => v.toFixed(2), v => { gU.uExposure.value = v; }],
+  ['对比', .6, 1.9, .01, 1.06, v => v.toFixed(2), v => { gU.uContrast.value = v; }],
+  ['饱和', 0, 2, .01, .95, v => v.toFixed(2), v => { gU.uSaturation.value = v; }],
+  ['色温', -1, 1, .01, 0, v => (v > 0 ? '暖 ' : v < 0 ? '冷 ' : '') + v.toFixed(2), v => { gU.uTemp.value = v; }],
+  ['抬阴影', 0, .12, .002, .024, v => v.toFixed(3), v => { gU.uLift.value = v; }],
+  ['暗角', 0, 1.5, .02, .28, v => v.toFixed(2), v => { gU.uVignette.value = v; }],
+], true);
+
+let focusOff = 0;
+panel('景深 DOF', [
+  ['光圈', 0, 5, .05, 1.6, v => v.toFixed(2), v => { cU.uAperture.value = v; }],
+  ['对焦偏移', -2.5, 2.5, .05, 0, v => (v > 0 ? '+' : '') + v.toFixed(2) + ' m', v => { focusOff = v; }],
+  ['最大弥散', 0, 14, .5, 7, v => v.toFixed(1) + ' px', v => { cU.uMaxCoC.value = v; }],
+]);
+
+panel('体积雾', [
+  /* 下限就是 0：浓度为 0 时雾和光柱一起消失（光柱强度按浓度缩放），
+     这才是"完全没有雾"，而不是留一层擦不掉的灰。 */
+  ['浓度', 0, .15, .001, .012, v => v.toFixed(3), v => { fogU.uDensity.value = v; }],
+  ['光柱亮度', 0, 2.5, .01, .16, v => v.toFixed(2), v => { fogU.uShaftGain.value = v; }],
+  /* 均匀度：0 = 一缕一缕的雾团（默认的"空气感"），
+     1 = 完全均匀、只由窗口形状决定的实心光锥，轮廓最硬。 */
+  ['均匀度', 0, 1, .01, .45, v => v.toFixed(2), v => { fogU.uUniform.value = v; }],
+]);
+
+panel('浮尘', [
+  ['亮度', 0, 2.5, .05, .16, v => v.toFixed(2), v => { dustU.uGain.value = v; }],
+  ['点径', .3, 2.5, .05, 1, v => v.toFixed(2) + '×', v => { dustU.uSizeMul.value = v; }],
+  ['漂移速度', 0, 2, .05, 1, v => v.toFixed(2) + '×', v => { dustU.uSpeedMul.value = v; }],
+]);
+
+/* 材质相关的参数都搬到右侧面板了（选中物体才出现）。
+   左边只留"整幅画面"的开关与参数，避免同一件事有两个开关。 */
+
+let envNow = ENV_INTENSITY;   // IBL 滑杆的当前值，新材质继承它
+
+panel('环境光 IBL', [
+  ['强度', 0, 1.5, .02, ENV_INTENSITY, v => v.toFixed(2), v => {
+    envNow = v;
+    scene.traverse(o => { if (o.material && 'envMapIntensity' in o.material) o.material.envMapIntensity = v; });
+  }],
+]);
+
+/* ================= 选中物体 → 右侧材质面板 =================
+   为什么物体能"点中"：几何是合批的，一个 Mesh 里塞了几十个物体。
+   合并时记下了每个物体占的三角形区间，射线打中第 n 个三角形就反查出物体。
+   这样不用为了"能选中"把 draw call 从个位数拆回几十个。 */
+
+const matPanel = $('mat');
+const selCatEl = $('selCat');
+const selMatEl = $('selMat');
+const selPatEl = $('selPat');
+const matParams = $('matParams');
+const matNameEl = $('matName');
+const matSubEl = $('matSub');
+
+for (const k in CAT) {
+  const op = document.createElement('option');
+  op.value = k; op.textContent = CAT_NAME[k];
+  selCatEl.appendChild(op);
+}
+
+/* 纹理按用途分三组：通用 / 毯类 / 地板。
+   分组只是方便找，纹理本身不限材质——你也可以把方格毯纹贴到墙上。
+   条纹现在按米算，任何尺寸的部件都铺得满，所以放进"通用"。 */
+for (const [label, ids] of [['通用', ['none', 'rugStripe']], ['毯类', ['rugEdge']], ['地板', ['plank', 'tile']]]) {
+  const g = document.createElement('optgroup');
+  g.label = label;
+  for (const id of ids) {
+    const op = document.createElement('option');
+    op.value = id; op.textContent = PAT_BY_ID[id].name;
+    g.appendChild(op);
+  }
+  selPatEl.appendChild(g);
+}
+
+const defOf = o => (o && o.mat && o.mat.userData.def) || null;
+
+/* 只换分类不该改材质 —— 分类是"浏览"，材质才是"落笔"。
+   所以当前材质不在这个分类里时，插一个空选项，不要自动套第一个。 */
+function fillMatList(cat, defId) {
+  selMatEl.innerHTML = '';
+  const has = defId && MAT_BY_ID[defId] && MAT_BY_ID[defId].cat === cat;
+  if (!has) {
+    const op = document.createElement('option');
+    op.value = ''; op.textContent = '— 选择材质 —';
+    selMatEl.appendChild(op);
+  }
+  for (const d of CAT[cat]) {
+    const op = document.createElement('option');
+    op.value = d.id; op.textContent = d.name;
+    selMatEl.appendChild(op);
+  }
+  selMatEl.value = has ? defId : '';
+}
+
+/* 换材质只动这一个物体：给它一个独立的材质实例，别人继续共用原来那个。 */
+function setObjectMat(o, mat) {
+  const old = o.mat;
+  mat.envMapIntensity = envNow;
+  o.mat = mat;
+  if (o.mesh) o.mesh.material = mat;
+  else rebuildBatches();
+  /* 旧材质要是没人再用了，就从细节层名单里摘掉。
+     不摘的话每次换材质都会往 Set 里堆一个再也不释放的实例
+     （它还扣着三张贴图），换十几次就是几十张 1024² 挂在内存里。 */
+  if (old && old !== mat && !objects.some(q => q.mat === old)) patchMats.delete(old);
+}
+
+/* 参数只改一个物体：如果它还在和别人共用材质实例，先给它一份自己的。
+   共用关系不打破的话，拖一下滑杆六个坐垫会一起变。 */
+function ensureOwn(o) {
+  const mat = o.mat;
+  if (mat.userData.own) return mat;
+  if (!objects.some(q => q !== o && q.mat === mat)) { mat.userData.own = true; return mat; }
+  const def = mat.userData.def;
+  let m2;
+  if (def) m2 = makeMat(def, { ...(mat.userData.p || {}) }, o);
+  else { m2 = mat.clone(); m2.userData = { ...mat.userData }; }
+  m2.userData.own = true;
+  setObjectMat(o, m2);
+  /* 新实例的 uniform 还是 patchSurface 里的默认值，但 P 里带着用户调过的
+     detK / detS / detOn —— 这里必须补一次，否则拖一下"粗糙度"触发了拆分，
+     整体凹凸会悄悄回到 1×，而面板上还显示 3×。 */
+  applyDetail(m2);
+  return m2;
+}
+
+function buildMatParams(o) {
+  matParams.innerHTML = '';
+  const mat0 = o.mat;
+  const def = defOf(o);
+  if (!mat0.userData.p) {
+    mat0.userData.p = {
+      scale: 1, bump: 1, rough: mat0.roughness,
+      sheen: mat0.sheen || 0, sheenRough: mat0.sheenRoughness || .5, clearcoat: mat0.clearcoat || 0,
+    };
+  }
+  const P0 = mat0.userData.p;
+  /* 老材质是在这三个字段之前建的，补上默认值 */
+  if (P0.detOn === undefined) { P0.detOn = true; P0.detK = 1; P0.detS = 1; }
+  const hasTex = !!mat0.map;
+  const phys = !!mat0.isMeshPhysicalMaterial;
+
+  /* ctl 一创建就会先跑一次 apply（为了把数值写进右上角）。
+     那一次不能真的改材质 —— 否则只要点一下物体，它就脱离合批了。 */
+  let ready = false;
+  const apply = fn => { if (!ready) return; const m = ensureOwn(o); fn(m, m.userData.p); };
+
+  const rows = [];
+  if (hasTex) {
+    rows.push(['尺度', .2, 4, .05, P0.scale, v => v.toFixed(2) + '×', v => apply((m, P) => { P.scale = v; setMatScale(m, v); })]);
+    /* 这是贴着贴图走的凹凸：强度直接乘在法线图的 normalScale 上，
+       放大尺度时同一坡度被摊到更大的世界面积上，看起来会变平。 */
+    rows.push(['贴图凹凸', 0, 2.5, .05, P0.bump, v => v.toFixed(2), v => apply((m, P) => { P.bump = v; m.normalScale.set(v, v); })]);
+  }
+  if (phys) {
+    rows.push(['绒面', 0, 1.2, .01, P0.sheen, v => v.toFixed(2), v => apply((m, P) => { P.sheen = v; m.sheen = v; })]);
+    rows.push(['绒光粗糙', .05, 1, .01, P0.sheenRough, v => v.toFixed(2), v => apply((m, P) => { P.sheenRough = v; m.sheenRoughness = v; })]);
+  }
+  rows.push(['粗糙度', 0, 1, .01, P0.rough, v => v.toFixed(2), v => apply((m, P) => { P.rough = v; m.roughness = v; })]);
+  if (phys) rows.push(['清漆', 0, 1, .05, P0.clearcoat, v => v.toFixed(2), v => apply((m, P) => {
+    P.clearcoat = v; m.clearcoat = v; m.clearcoatRoughness = .3;
+  })]);
+  /* 整体凹凸：世界坐标噪声那一层，和上面"贴图凹凸"是两套东西 ——
+     贴图凹凸乘在法线图上、随尺度滑杆一起缩放；这一层按米算、平铺多少次都不变。
+     这三个值记在这个材质实例上，所以每个物体各调各的，换材质回到该材质的默认。
+     勾掉只关自己，顶栏"材质"按钮仍然是全局总闸。 */
+  const pd = mat0.userData.patch;
+  if (pd && pd.detail > 0) {
+    const DET = fn => apply((m, P) => { fn(P); applyDetail(m); });
+    rows.push({ chk: ['整体凹凸', P0.detOn !== false, v => {
+      DET(P => { P.detOn = v; });
+      /* 勾掉后把两根滑杆置灰，否则拖了没反应会以为坏了 */
+      setTimeout(() => buildMatParams(o), 0);
+    }] });
+    rows.push(['整体凹凸 · 密度', .25, 4, .05, P0.detS, v => v.toFixed(2) + '×',
+      v => DET(P => { P.detS = v; })]);
+    rows.push(['整体凹凸 · 强度', 0, 4, .05, P0.detK, v => v.toFixed(2) + '×',
+      v => DET(P => { P.detK = v; })]);
+  }
+  /* 纹理参数：只列当前纹理真正用到的项。没选纹理就一项都不出现，
+     否则面板上会挂着四五个跟当前图案无关的滑杆。 */
+  /* "错位行数 / 距离" 是一对互相换算的参数（距离 = 行数 × 每行距离），
+     面板渲染完之后要把合并读数补进行数那一行，见下面的 patSync。 */
+  let patSync = null;
+  const pat = mat0.userData.pat;
+  if (pat && pat.id !== 'none' && mat0.userData.patU) {
+    const O = pat.o;
+    const isGrid = pat.id === 'plank' || pat.id === 'tile';
+    /* 网格型的参数全是 uniform，改一个数字就能重画，不需要重烘贴图
+       —— 所以拖动是实时的，不像地毯那样每次换一张 512² 的图。 */
+    const repaint = () => apply(m => setPattern(m, pat.id, O, o));
+    const P_ = (label, min, max, step, key, fmt) =>
+      rows.push([label, min, max, step, O[key], fmt, v => { O[key] = v; repaint(); }]);
+    const CHK = (label, val, fn) => rows.push({ chk: [label, val, fn] });
+    const CLR = (label, val, fn) => rows.push({ clr: [label, val, fn] });
+    /* 互斥的两项要一起更新勾选状态，所以改完参数得把整块面板重建一遍 */
+    const rebuild = () => { repaint(); buildMatParams(o); };
+
+    if (isGrid) P_('纹 · 尺度', .4, 3, .02, 'scale', v => v.toFixed(2) + '×');
+    CHK('纹 · 旋转 90°', !!O.rot, v => { O.rot = v ? 1 : 0; repaint(); });
+
+    if (pat.id === 'rugEdge') {
+      P_('纹 · 横格', 2, 8, 1, 'cols', v => v.toFixed(0));
+      P_('纹 · 纵格', 2, 6, 1, 'rows', v => v.toFixed(0));
+      P_('纹 · 明暗差', 0, .3, .005, 'amt', v => v.toFixed(3));
+      P_('纹 · 围边宽', .01, .14, .005, 'border', v => v.toFixed(3));
+    } else if (pat.id === 'rugStripe') {
+      /* 条宽按米给，不再按"整面铺几条" —— 这样同一个材质贴到 3m 的靠背
+         和 0.28m 的扶手上，条宽都是这么多，不会一个宽一个密。 */
+      P_('纹 · 条宽', .03, .8, .005, 'band', v => (v * 100).toFixed(1) + ' cm');
+      P_('纹 · 明暗差', 0, .3, .005, 'amt', v => v.toFixed(3));
+    } else if (pat.id === 'plank') {
+      P_('纹 · 板长', .4, 3, .01, 'len', v => v.toFixed(2) + ' m');
+      P_('纹 · 板宽', .06, .6, .005, 'wid', v => (v * 100).toFixed(1) + ' cm');
+      P_('纹 · 缝宽', .001, .025, .0005, 'seam', v => (v * 1000).toFixed(1) + ' mm');
+      P_('纹 · 缝深', 0, 1, .01, 'depth', v => v.toFixed(2));
+      CLR('纹 · 缝色', O.col || '#2a1a0e', v => { O.col = v; repaint(); });
+      /* 错位规则二选一：随机（每行独立 0~1 板长）或 规则（每「行数」行循环一次，
+         一个周期累计错开「距离」个板长）。随机优先，勾上时下面两根失效。 */
+      CHK('纹 · 随机错位', !!O.srand, v => { O.srand = v ? 1 : 0; rebuild(); });
+      P_('纹 · 错位行数', 2, 8, 1, 'srows', v => v.toFixed(0) + ' 行');
+      P_('纹 · 错位距离', 0, 1, .02, 'sdist', v => v.toFixed(2) + ' 板长');
+      /* 这两个数是互相换算的（距离 = 行数 × 每行距离），单独显示"距离"看不出
+         每行实际错多少，所以面板画完之后把每行读数并到"行数"那一行里。
+         拖动任一根都要重算，否则改了行数、每行读数还停在旧值上。 */
+      patSync = () => {
+        const find = t => [...matParams.querySelectorAll('.ctl')]
+          .find(w => w.querySelector('.lab span').textContent === t);
+        const wR = find('纹 · 错位行数'), wD = find('纹 · 错位距离');
+        if (!wR || !wD) return;
+        wR.querySelector('b').textContent =
+          O.srows.toFixed(0) + ' 行 · 每行 ' + (O.sdist / Math.max(1, O.srows)).toFixed(3);
+        for (const w of [wR, wD]) {
+          const i = w.querySelector('input');
+          if (i.dataset.sync) continue;     // 同一根滑杆只绑一次
+          i.dataset.sync = '1';
+          i.addEventListener('input', () => patSync());
+        }
+      };
+      P_('纹 · 板色差', 0, 1, .02, 'jit', v => v.toFixed(2));
+      /* 板条是 1.35×0.195 的非方形格，转 90° 会把内容拉变形，所以只有镜像。
+         翻转不改变格的尺寸，任何长宽比都成立。 */
+      CHK('纹 · 随机镜像', O.mir === 1, v => { O.mir = v ? 1 : 0; rebuild(); });
+    } else if (pat.id === 'tile') {
+      P_('纹 · 砖边', .2, 1.6, .01, 'len', v => { O.wid = v; return v.toFixed(2) + ' m'; });
+      P_('纹 · 缝宽', .001, .025, .0005, 'seam', v => (v * 1000).toFixed(1) + ' mm');
+      P_('纹 · 缝深', 0, 1, .01, 'depth', v => v.toFixed(2));
+      CLR('纹 · 缝色', O.col || '#2a1a0e', v => { O.col = v; repaint(); });
+      P_('纹 · 砖色差', 0, 1, .02, 'jit', v => v.toFixed(2));
+      /* 两个打散重复的手段互斥，勾一个自动取消另一个。
+         同时开的话同一格会叠加两次位移，格边就对不上缝了。 */
+      CHK('纹 · 随机镜像', O.mir === 1, v => { O.mir = v ? 1 : 0; if (v) O.rot4 = 0; rebuild(); });
+      CHK('纹 · 随机转向', O.rot4 === 1, v => { O.rot4 = v ? 1 : 0; if (v) O.mir = 0; rebuild(); });
+    }
+  }
+
+  rows.forEach(r => r.chk ? chk(matParams, ...r.chk)
+                 : r.clr ? clr(matParams, ...r.clr)
+                 : ctl(matParams, ...r));
+  /* 整体凹凸被勾掉时两根滑杆置灰（值还留着，重新勾上就复原） */
+  if (pd && pd.detail > 0 && P0.detOn === false) {
+    for (const w of matParams.querySelectorAll('.ctl')) {
+      if (w.querySelector('.lab span').textContent.startsWith('整体凹凸')) {
+        w.style.opacity = .35;
+        w.querySelector('input').disabled = true;
+      }
+    }
+  }
+  /* 随机错位勾上后，行数/距离两根失效（值保留，取消勾选就回到原值）。
+     随机模式本来就是"每行各自 0~1 板长"，这两根留着可调反而会误导。 */
+  const po = mat0.userData.pat && mat0.userData.pat.o;
+  if (po && po.srand) {
+    for (const w of matParams.querySelectorAll('.ctl')) {
+      if (w.querySelector('.lab span').textContent.startsWith('纹 · 错位')) {
+        w.style.opacity = .35;
+        w.querySelector('input').disabled = true;
+      }
+    }
+  }
+  if (patSync) patSync();
+  ready = true;
+
+  if (def) {
+    const reset = document.createElement('button');
+    reset.textContent = '恢复「' + def.name + '」默认值';
+    reset.style.cssText = 'width:100%;margin-top:10px';
+    reset.onclick = () => { setObjectMat(o, makeMat(def, null, o)); select(o); };
+    matParams.appendChild(reset);
+  }
+}
+
+/* 选中框：合批后的 Mesh 没法单独高亮某一块，所以用一个贴合包围盒的线框。
+   深度测试关掉，否则被前面的东西挡住时就看不见了。 */
+const selBox3 = new THREE.Box3();
+const selHelper = new THREE.Box3Helper(selBox3, 0x86b4ff);
+selHelper.material.depthTest = false;
+selHelper.material.transparent = true;
+selHelper.material.opacity = .85;
+selHelper.renderOrder = 999;
+selHelper.visible = false;
+scene.add(selHelper);
+
+function updateHelper(o) {
+  if (!o) { selHelper.visible = false; return; }
+  selBox3.makeEmpty();
+  if (o.mesh) { o.mesh.updateMatrixWorld(); selBox3.setFromObject(o.mesh); }
+  else for (const g of o.parts) { g.computeBoundingBox(); selBox3.union(g.boundingBox); }
+  selBox3.expandByScalar(0.006);
+  selHelper.visible = !selBox3.isEmpty();
+}
+onBatchesRebuilt = () => { if (selected) updateHelper(selected); };
+
+function select(o) {
+  selected = o;
+  if (!o) { matPanel.classList.remove('show'); selHelper.visible = false; return; }
+  matPanel.classList.add('show');
+  matNameEl.textContent = o.name;
+  const def = defOf(o);
+  const cat = def ? def.cat : 'fabric';
+  selCatEl.value = cat;
+  fillMatList(cat, def ? def.id : null);
+  matSubEl.textContent = def ? ('当前：' + def.name) : '当前：场景自带材质，选一个目录里的材质试试';
+  const patId = (o.mat.userData.pat && o.mat.userData.pat.id) || 'none';
+  selPatEl.value = patId;
+  /* 窗玻璃、金属、底座这些不是从材质目录来的，身上没挂图案通道 */
+  selPatEl.disabled = !o.mat.userData.patU;
+  selPatEl.title = selPatEl.disabled ? '这个物体用的是场景自带材质，没有纹理通道' : '';
+  buildMatParams(o);
+  updateHelper(o);
+}
+
+selCatEl.onchange = () => {
+  fillMatList(selCatEl.value, defOf(selected) ? defOf(selected).id : null);
+};
+
+selMatEl.onchange = () => {
+  const o = selected;
+  if (!o) return;
+  const def = MAT_BY_ID[selMatEl.value];
+  if (!def) return;
+  /* 首次选中某个材质要现生成贴图（0.3~1 秒），先让"生成中"这行字画出来再干活，
+     否则整页会僵在那儿，看起来像点坏了。 */
+  matSubEl.textContent = '正在生成 ' + def.name + ' …';
+  /* 换材质保留当前纹理：材质回答"是什么料"，纹理回答"怎么拼"，
+     换了布料不该把地毯的棋盘围边顺手抹掉。 */
+  const keep = o.mat.userData.pat;
+  const over = keep && keep.id !== 'none' ? { pat: keep.id, patO: keep.o } : null;
+  setTimeout(() => {
+    setObjectMat(o, makeMat(def, over, o));
+    select(o);
+  }, 24);
+};
+
+selPatEl.onchange = () => {
+  const o = selected;
+  if (!o) return;
+  const mat = ensureOwn(o);
+  setPattern(mat, selPatEl.value, null, o);     // 换纹理就回到该纹理的默认参数
+  matSubEl.textContent = '纹理：' + PAT_BY_ID[selPatEl.value].name;
+  buildMatParams(o);
+};
+
+$('matClose').onclick = () => select(null);
+
+/* 射线选中。拖动旋转和点选共用 pointer 事件，所以要用"位移小于 5px"来区分——
+   否则每次转视角松手都会把材质面板弹出来。 */
+const pickRay = new THREE.Raycaster();
+const pickNdc = new THREE.Vector2();
+let downAt = null;
+
+function objFromHit(hit) {
+  const u = hit.object.userData;
+  if (u.obj) return u.obj;
+  const rs = u.ranges;
+  if (!rs) return null;
+  const f = hit.faceIndex;
+  for (const r of rs) if (f >= r.s && f < r.e) return r.obj;
+  return null;
+}
+
+renderer.domElement.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!downAt) return;
+  const moved = Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]);
+  downAt = null;
+  if (moved > 5) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  pickNdc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  pickRay.setFromCamera(pickNdc, camera);
+  const hits = pickRay.intersectObjects(batchMeshes.concat(soloMeshes), false);
+  select(hits.length ? objFromHit(hits[0]) : null);
+});
+
+
+/* 时段：只切灯光，不动调色（曝光交给调色面板，各管各的） */
+document.querySelectorAll('#time button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#time button').forEach(x => x.classList.remove('on'));
+  b.classList.add('on');
+  setTime(b.dataset.t);
+});
+
+/* 渲染比例：分辨率是帧时间的第一大杠杆 */
+let quality = 1;
+document.querySelectorAll('#q button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#q button').forEach(x => x.classList.remove('on'));
+  b.classList.add('on');
+  quality = parseFloat(b.dataset.q);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5) * quality);
+  composerResize();
+});
+
+/* 抗锯齿：只有"画场景的那一趟"能消锯齿，所以开关的是合成器主缓冲的采样数。
+   后面的 AO/雾/合成/辉光/调色全是在已经成像素的图上做运算——边缘的台阶那一刻
+   就写死了，滤镜只能把它糊开，糊开就是发虚，再多层也修不回窗框的直线。
+   这也是 renderer 构造参数里的 antialias 在这里没用的原因：场景并不直接画到画布，
+   而是画进 composer 的离屏缓冲，画布那层的 MSAA 根本轮不上。
+   代价很实在：HalfFloat 缓冲 × N 采样，2K 屏上显存和带宽都按倍数涨，
+   所以给 2× / 4× 两档自己权衡，默认关（默认画面与之前逐像素一致）。
+   两张主缓冲都开：RenderPass 渲进的是"当前 readBuffer"，而它随各 pass 的
+   needsSwap 在两张缓冲之间换手，只给其中一张开，换手那一帧就没有平滑了。
+   改采样数必须重建 framebuffer，顺带把挂在缓冲上的深度纹理换新——
+   AO、景深、雾都靠它反解世界坐标，旧的随 dispose 一起释放了，不能接着用。 */
+let aaLevel = 0;
+function setAA(n) {
+  if (aaLevel === n) return;
+  aaLevel = n;
+  for (const rt of [composer.renderTarget1, composer.renderTarget2]) {
+    if (rt.samples === n) continue;
+    const w = rt.width, h = rt.height;
+    rt.samples = n;
+    rt.dispose();            // 释放旧 framebuffer（深度纹理也一起被释放）
+    attachDepth(rt, w, h);   // 重新挂一张空的深度纹理，等这一帧的场景渲染填进去
+  }
+  /* 尺寸没变，composerResize 只是把 viewport/scissor 和合成用的 uniform 重新对齐一遍；
+     真正的新 framebuffer 在下一帧 setRenderTarget 时才建出来。 */
+  composerResize();
+}
+document.querySelectorAll('#aa button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#aa button').forEach(x => x.classList.remove('on'));
+  b.classList.add('on');
+  setAA(parseInt(b.dataset.aa, 10));
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composerResize();
+});
+
+/* ================= 主循环 =================
+   顺序：场景渲染（顺带产出深度）→ AO(1/2) → 雾(1/4) → 合成 → 辉光 → 输出 */
+const hazeTmp = new THREE.Color();
+const HAZE_BASE = new THREE.Color(0.012, 0.015, 0.022);
+let bloomFrames = 0;
+
+/* 调试用：控制台里可以直接改参数看效果 */
+window.__dbg = { THREE, renderer, composer, scene, camera, controls, aoPass, fogPass, composite, grade, bloom, sun, lamp, hemi, fill, winLight, M, CAT, MAT_BY_ID, objects, select, batchMeshes, soloMeshes, setPattern };
+
+const clock = new THREE.Clock();
+let frames = 0, fpsT = performance.now(), frameMs = 16.7, lastStart = performance.now();
+
+(function loop() {
+  requestAnimationFrame(loop);
+
+  /* 帧时间取"两次回调的间隔"，而不是 JS 提交耗时——
+     WebGL 命令是异步的，提交可能只花 0.5ms，真正的开销要等 GPU 做完。 */
+  const now = performance.now();
+  frameMs = frameMs * 0.88 + (now - lastStart) * 0.12;
+  lastStart = now;
+
+  controls.update();
+  camera.updateMatrixWorld();
+
+  fogU.uProjInv.value.copy(camera.projectionMatrixInverse);
+  fogU.uCamWorld.value.copy(camera.matrixWorld);
+  fogU.uSunDir.value.copy(sun.position).sub(sun.target.position).normalize();
+  fogU.uSunColor.value.copy(sun.color);
+  fogU.uTime.value = clock.getElapsedTime();
+  aoU.uVP.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
+  /* 自动对焦：焦平面永远压在轨道中心上，也就是"你正在看的东西"。
+     想手动试焦外虚化，用对焦偏移滑杆往前后推。 */
+  cU.uFocus.value = camera.position.distanceTo(controls.target) + focusOff;
+  /* 尘的焦外尺寸要和合成用同一个焦平面，否则"尘虚了、它背后的墙还是实的" */
+  dustU.uDofOn.value = cU.uDofOn.value;
+  dustU.uFocus.value = cU.uFocus.value;
+  dustU.uAperture.value = cU.uAperture.value;
+  dustU.uMaxCoC.value = cU.uMaxCoC.value;
+  aoU.uCamPos.value.setFromMatrixPosition(camera.matrixWorld);
+
+  /* 雾的颜色搬回合成里算：这样雾通道只需要传两个标量，不依赖 alpha。
+     光束的亮度要跟着太阳强度走：黄昏是暖橙色的一束，入夜就基本收掉，
+     否则夜里窗户都不发光了，空气里还在淌蓝光。 */
+  const sunK = Math.min(1, Math.max(0, sun.intensity / 2.6));
+  cU.uGlowTint.value.copy(sun.color).multiplyScalar(sunK);
+
+  /* 浮尘：和雾共用同一个时钟、同一个太阳方向，两者的光锥才会严丝合缝。
+     尘的亮度也跟太阳强度走——夜里窗光收掉了，尘就只剩灯附近那一点。 */
+  dustU.uTime.value = fogU.uTime.value;
+  dustU.uCamPos.value.setFromMatrixPosition(camera.matrixWorld);
+  dustU.uSunDir.value.copy(fogU.uSunDir.value);
+  dustU.uSunK.value = 0.05 + 0.95 * Math.pow(sunK, 1.5);
+  dustU.uAmb.value = Math.min(1, Math.max(0.18, hemi.intensity / 1.7));
+  dustU.uLampPos.value.copy(lamp.position);
+  dustU.uLampK.value = Math.min(1.3, lamp.intensity / 48) * 1.1;
+  hazeTmp.copy(sun.color).multiplyScalar(0.22).add(HAZE_BASE);
+  cU.uHaze.value.copy(hazeTmp);
+
+  /* 深度来自场景主渲染本身，不再有独立的一趟深度预渲染 */
+  renderer.info.reset();      // 必须是"一帧一次"，否则统计会跨帧累加
+  composer.render();
+
+  // ---- HUD ----
+  frames++;
+  const t1 = performance.now();
+  if (t1 - fpsT > 400) {
+    const fps = frames * 1000 / (t1 - fpsT);
+    const info = renderer.info.render;
+    $('stats').innerHTML =
+      `<b>${fps.toFixed(0)}</b> fps · <b>${frameMs.toFixed(1)}</b> ms/帧<br>` +
+      `绘制 <b>${info.calls}</b> 次 · 三角 <b>${(info.triangles / 1000).toFixed(1)}k</b><br>` +
+      `着色器 <b>${renderer.info.programs.length}</b> 个 · 场景 <b>3</b> 趟`;
+    frames = 0; fpsT = t1;
+  }
+})();
+</script>
+</body>
+</html>

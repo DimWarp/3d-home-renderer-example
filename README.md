@@ -1,0 +1,64 @@
+# 3D Home Renderer · 示例工程
+
+主库 [`3d-home-renderer`](https://gitee.com/tcsn59/3d-home-renderer) 的配套工程，**给调用者看效果、也给调用者的工程师当接入参考**。
+
+库只产出像素、不产出界面，所以库能做什么只能在这里看。
+
+| 页面 | 装什么 |
+|---|---|
+| `index.html` | 仪表盘：能力清单 + 指向各用例 + 当前状态 |
+| `interior.html` | 主用例：材质、光照、后期、玻璃、骨骼人物、门窗开合、拖动 |
+| `edge-cases.html` | 坏数据：mm+Z-up、缺 UV/法线、8K 贴图 |
+| `perf.html` | 压力与过程：100 件、切 20 户型、context lost、帧时间 |
+
+要覆盖哪些能力、每项怎么判，见 [`docs/coverage.md`](docs/coverage.md)。
+
+## 快速开始
+
+```bash
+npm install
+npm run scene:check                              # 校验参考场景未被改动
+node tools/capture.mjs --views baseline/views.json --outdir .cache/ref   # 拍参考场景
+node tools/capture.mjs --url pages/interior.html --views baseline/views.json --outdir .cache/lib
+node tools/compare.mjs .cache/ref/overview.png .cache/lib/overview.png --out .cache/diff.png
+```
+
+需要本机有 Chrome 或 Edge；要指定别的：`BROWSER_PATH=/path/to/chrome`。
+
+## 验收方式：人审为主，数值为辅
+
+**不做像素基线门槛**（原因见 [`docs/design.md`](docs/design.md) §8）。视觉类验收由我出「并排两图 + 一句看什么」，你判断；数值类（draw call、program、内存、重建次数）走脚本断言。
+
+截图默认用真 GPU（约 5 秒一张）；需要"两次逐字节相同"时加 `--swiftshader`（约 15 秒一张）。
+
+## 现状
+
+- ✅ **M1-0 完成**：固定机位截图工具链、参考场景冻结、数值自检路径打通
+- ✅ 场景与库同版本：**three 0.187.0**
+- ⬜ `pages/interior.html`：等库的 M1-4
+
+## 固定机位
+
+| 机位 | off | 看什么 |
+|---|---|---|
+| `overview` | — | 整体结构、五盏灯的明暗分布、调色、地面光楔 |
+| `material` | `dof` `bloom` | 表面细节、AO 接触暗部、木地板与地毯的材质差异 |
+| `window` | — | 窗面、体积雾光楔、浮尘、辉光范围 |
+
+## 目录
+
+```
+pages/     四个页面（一页一用例）
+scenes/    IR 数据（M1-3 起）
+baseline/  views.json（机位契约）；*.png 为临时基线，不入库
+legacy/    冻结的参考场景 + sha256 指纹
+tools/     capture / compare / verify（可选严格模式）/ freeze-scene
+docs/      coverage.md（覆盖矩阵）/ design.md（怎么拍、怎么判）
+```
+
+## 两条纪律
+
+1. **不给单张图**。任何视觉判断都给「参考 vs 本库」或「改前 vs 改后」两张，并说明看什么。
+2. **页面里不写任何"正在被测试"的判断**。判断在 `tools/` 与人的眼睛，页面只负责渲染和暴露 `__dbg`。
+
+设计细节见 [`docs/design.md`](docs/design.md)。

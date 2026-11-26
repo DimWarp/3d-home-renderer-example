@@ -1,0 +1,7 @@
+{
+  "file": "legacy/scene.html",
+  "sha256": "8d9ddb6417724a438094f7674ce0f9a626dcbdf9313ff4275758013c9847257b",
+  "bytes": 196714,
+  "frozenAt": "2026-11-26T02:53:30.201Z",
+  "note": "冻结的基准场景。改动它 = 基线失效，必须重录 baseline/legacy/*.png 并一起提交。"
+}

@@ -1,0 +1,21 @@
+{
+  "name": "3d-home-renderer-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "3D Home Renderer 的示例工程兼测试装置：可视化载体、像素基线、集成示范",
+  "license": "SEE LICENSE IN LICENSE",
+  "scripts": {
+    "scene:hash": "node tools/freeze-scene.mjs",
+    "scene:check": "node tools/freeze-scene.mjs --check",
+    "baseline:legacy": "node tools/capture.mjs --url legacy/scene.html --views baseline/views.json --outdir baseline/legacy",
+    "verify:legacy": "node tools/verify.mjs --url legacy/scene.html --vs legacy --strict",
+    "verify:vs-legacy": "node tools/verify.mjs --url pages/interior.html --vs legacy --max-mean 0.02",
+    "shot": "node tools/capture.mjs",
+    "diff": "node tools/compare.mjs"
+  },
+  "devDependencies": {
+    "pngjs": "^7.0.0",
+    "puppeteer-core": "^23.11.1"
+  }
+}
