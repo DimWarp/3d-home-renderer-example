@@ -94,8 +94,8 @@ node tools/compare.mjs .cache/ref/overview.png .cache/lib/overview.png --out .ca
   19 项分两段：「即时生效」走 uniform，「需要重建 pass」松手才提交；`MSAA`、`阴影贴图上限` 这类"几选一"用下拉
   （滑杆会拖出 1536 这种不在 2 的幂上的值，库还得回头 snap）。
   左面板底部是**性能分段**（库 M4-4 的 `stats.segments`）：每段一行「中文名 + 占提交的横条
-  + 提交 p50/p95 + GPU p50/p95」，外加整帧 GPU 一行。标题右侧两个开关：
-  **统计**（关 = 库停全部计时，`stats.segments` 回 null、frame 归零）与
+  + 提交 p50/p95 + GPU p50/p95」，外加整帧 GPU 一行。标题右侧两个开关（**库内统计默认关闭**）：
+  **统计**（勾上才开始计时，取消 = `stats.segments` 回 null、frame 归零）与
   **GPU**（只停计时查询，CPU 分段照常）。分段之和 = 库内提交；
   和 raf 间隔的差是 GPU 执行 + vsync + 页面自己的代码——不是漏统计
   **HUD 第三行加 fps**：`fps 60 · 均 59.8 · 掉帧 2/120`（掉帧预算 = p50 × 1.5，自适应刷新率）

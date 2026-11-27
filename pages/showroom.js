@@ -986,8 +986,8 @@ const SEG_NAMES = {
 const perfSect = document.createElement('div');
 perfSect.innerHTML = `
   <div class="pgrp">性能分段（提交 / GPU）<span class="ptg">
-    <label title="关掉后库停止全部计时（stats.frame 归零、segments 为 null）"><input type="checkbox" id="statOn" checked>统计</label>
-    <label title="只关 GPU 计时查询（驱动开销归零），CPU 分段照常"><input type="checkbox" id="statGpu" checked>GPU</label>
+    <label title="库内统计默认关闭；勾上后开始计时（stats.frame / stats.segments）"><input type="checkbox" id="statOn">统计</label>
+    <label title="GPU 计时查询（有驱动开销）；CPU 分段不受它影响"><input type="checkbox" id="statGpu">GPU</label>
   </span></div>
   <div id="perfRows"></div>
   <div class="empty">分段之和 = 库内提交；与 raf 间隔的差 = GPU + vsync + 页面代码</div>`;
@@ -1877,7 +1877,7 @@ const loop = () => {
     hud.textContent = `客厅 + 书房 · 物件 ${s.items} → mesh ${s.meshes}（实例组 ${s.groups}，${s.instances} 件）· 材质 ${s.materials} · draw ${s.drawCalls}\n`
       + `三角 ${s.triangles} · 重建 ${s.rebuilds} · 告警 ${warnings.length}\n`
       + `帧 p50 ${ftPct(0.5).toFixed(1)}ms · p95 ${ftPct(0.95).toFixed(1)}ms`
-      + `（库内 ${s.frame.p95.toFixed(2)}ms / ${s.frame.samples} 帧）\n`
+      + `（库内 ${s.frame.samples ? `${s.frame.p95.toFixed(2)}ms / ${s.frame.samples} 帧` : '统计已关'}）\n`
       + `fps ${ftInstant().toFixed(0)} · 均 ${ftAvg().toFixed(1)} · 掉帧 ${ftDrops()}/${ftCount}\n`
       + `选中 ${selectedId ? (labels.get(selectedId) ?? selectedId) : '无'} · ${
         drag ? '拖动中' : '点击选中，再次按住可拖动'}`;

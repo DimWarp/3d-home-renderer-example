@@ -33,6 +33,8 @@ const measure = async (q) => {
     d.camera.position.set(-1.0, 1.4, 0.3);
     d.controls.target.set(-3.2, 0.6, -1.5);
     d.controls.update();
+    /* 库内统计默认关（M4-5）：本脚本就是要读它的，先打开（分段数据用） */
+    d.setStats({ enabled: true, gpu: true });
   });
   /* 先跑 1 秒让材质编译、贴图上传都过去，否则 p95 里混着"首帧贵" */
   await new Promise((r) => setTimeout(r, 1000));
@@ -99,7 +101,15 @@ try {
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(URL, { waitUntil: 'load', timeout: 120000 });
     await page.waitForFunction(() => window.__dbg?.objects?.length > 0, { timeout: 90000 });
-    await new Promise((r) => setTimeout(r, 1000));   // 先攒一批样本
+    await new Promise((r) => setTimeout(r, 1000));   // 先跑起来
+
+    /* 默认关闭（M4-5）：不碰开关，统计就是空的 */
+    const def = await page.evaluate(() => ({
+      seg: window.__dbg.frameSeg(),
+      frame: window.__dbg.stats().frame,
+    }));
+    assert.equal(def.seg, null, '统计必须默认关闭（segments 为 null）');
+    assert.equal(def.frame.samples, 0, '统计必须默认关闭（frame 归零）');
 
     const off = await page.evaluate(async () => {
       const d = window.__dbg;
@@ -141,7 +151,7 @@ try {
     assert.ok(gpuOff.gpuNull, 'gpu=false 后所有 GPU 列为 null');
     assert.ok(gpuOff.cpuAlive, 'gpu=false 不影响 CPU 分段');
     await page.close();
-    console.log('[perf] ok  统计开关：关→null/归零，开→恢复，gpu=false 只停查询');
+    console.log('[perf] ok  统计默认关 · 开关：开→积累，关→null/归零，gpu=false 只停查询');
   }
 } finally {
   await browser.close();
