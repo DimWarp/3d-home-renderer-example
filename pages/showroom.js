@@ -258,47 +258,89 @@ addEventListener('resize', resize);
  * 高亮走库的 overlay 挂载点：`renderer.overlay` 是库挂在渲染场景里的 Group，
  * 我们把线框放进去，于是它和场景一起过相机、过透视、跟着物件矩阵走。
  * 分工：库只挂载与渲染；"什么被选中"、"框长什么样"全在调用者这边。
+ *
+ * 形状：**8 个角各三段短棱**，不是整圈线框 —— 不糊住材质，又能看出这个框在空间里
+ * 的朝向（整圈线框看起来仍像贴图的东西，角标才像三维）。
+ *
+ * 画法：addons 的 fat line（`LineSegments2` + `LineMaterial`），线宽按屏幕像素给，
+ * 远近都是 2px。早先是用"细方条 + 顶点沿法线外偏 1 像素"求屏幕恒定粗细，
+ * 但方条有 4 个侧面、各偏各的：侧面看过去就是**两条平行棱**——也就是肉眼看到的
+ * 重影。fat line 直接在屏幕空间给一条带，本来就是单线，也省掉自定义着色器。
  */
 const cardEl = document.getElementById('card');
 
 const SEL_COLOR = 0x3b82f6;
+const SLOT_COLOR = 0xd98f00;
 
-/* 角标是三维方条，但**厚度按屏幕像素恒定**：
-   WebGL 的 LineSegments 线宽恒为 1px（近景太细、还不能调），
-   而固定世界厚度的方条在 12m 外只有 0.4 像素、等于消失（这是实测踩到的）。
-   所以顶点沿法线偏移 2*depth/(P11*H) * 半宽像素 —— 远近都是 2 像素粗的棱。
-   只画一层、开深度测试：被家具挡住的棱自动消失，像"隐线消除"。 */
-const selVertex = /* glsl */ `
-  uniform float uHalfPx;      // 半宽（像素）
-  uniform float uWorldPerPx;  // 深度 1 处，1 像素对应多少世界单位
-  void main() {
-    vec4 mv = modelViewMatrix * vec4(position, 1.0);
-    vec3 n = normalize(normalMatrix * normal);
-    mv.xyz += n * (uHalfPx * uWorldPerPx * -mv.z);
-    gl_Position = projectionMatrix * mv;
-  }`;
-
-const selFragment = /* glsl */ `
-  uniform vec3 uColor;
-  uniform float uAlpha;
-  void main() { gl_FragColor = vec4(uColor, uAlpha); }`;
-
-const selSolidMat = new THREE.ShaderMaterial({
-  vertexShader: selVertex,
-  fragmentShader: selFragment,
+/* 蓝框：跟着物件走，开深度测试——被家具挡住的棱自动消失，像"隐线消除" */
+const selMat = new LineMaterial({
+  color: SEL_COLOR,
+  linewidth: 2,
   transparent: true,
+  opacity: 0.95,
   depthWrite: false,
-  uniforms: {
-    uHalfPx: { value: 1.2 },
-    uWorldPerPx: { value: 0.001 },
-    uColor: { value: new THREE.Color(SEL_COLOR) },
-    uAlpha: { value: 0.95 },
-  },
 });
+/* 黄框：圈的是"这个槽是哪块"，它贴着自己的包围盒、前后都有东西，
+   开深度测试就只剩几段碎线（实测几乎看不见）。所以画在最上层，
+   代价是隔着家具也能看到——这是提示，不是几何。 */
+const slotMat = new LineMaterial({
+  color: SLOT_COLOR,
+  linewidth: 2,
+  transparent: true,
+  opacity: 0.95,
+  depthTest: false,
+  depthWrite: false,
+});
+
+/* fat line 的线宽按像素算，画布尺寸一变就得同步 resolution。
+   单独挂监听而不是写进上面的 resize()：那个函数在本块之前就定义并调用过，
+   引用这些材质会撞上 TDZ。 */
+const syncLineResolution = () => {
+  const w = canvas.clientWidth || 1;
+  const h = canvas.clientHeight || 1;
+  selMat.resolution.set(w, h);
+  slotMat.resolution.set(w, h);
+};
+syncLineResolution();
+addEventListener('resize', syncLineResolution);
+
+/** 8 个角各三段短棱（从角点向内侧收到 L），返回 LineSegmentsGeometry 的端点数组 */
+function bracketPositions(w, h, d) {
+  /* L 带下限：薄底板那种高度 4cm 的部件，按比例算出来的棱只有 1cm，等于看不见 */
+  const L = Math.max(0.02, Math.min(0.22, Math.min(w, h, d) * 0.3));
+  const out = [];
+  const half = [w / 2, h / 2, d / 2];
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const c = [sx * half[0], sy * half[1], sz * half[2]];
+        for (let axis = 0; axis < 3; axis++) {
+          const s = axis === 0 ? sx : axis === 1 ? sy : sz;
+          const inner = [c[0], c[1], c[2]];
+          inner[axis] = c[axis] - s * L;
+          out.push(c[0], c[1], c[2], inner[0], inner[1], inner[2]);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/* 按尺寸缓存：蓝框（整件）与黄框（某个槽）共用同一份几何，同尺寸只建一次 */
+const bracketGeoCache = new Map();
+function bracketGeometry(w, h, d) {
+  const key = `${w.toFixed(3)}|${h.toFixed(3)}|${d.toFixed(3)}`;
+  let g = bracketGeoCache.get(key);
+  if (!g) {
+    g = new LineSegmentsGeometry().setPositions(bracketPositions(w, h, d));
+    bracketGeoCache.set(key, g);
+  }
+  return g;
+}
 
 const selRoot = new THREE.Group();
 selRoot.matrixAutoUpdate = false;   // 矩阵由调用者每帧写
-const selSolid = new THREE.Mesh(new THREE.BufferGeometry(), selSolidMat);
+const selSolid = new LineSegments2(new LineSegmentsGeometry(), selMat);
 selSolid.frustumCulled = false;     // 手写矩阵，别让 three 按旧包围球剔掉
 selSolid.renderOrder = 20;
 selRoot.add(selSolid);
@@ -309,41 +351,13 @@ renderer.overlay.add(selRoot);
  *
  * 材质槽是库的概念，画面上本来没有对应物。一件 GLB 合并后是一套几何 + groups，
  * 每个 group 就是某个槽的三角形范围；程序化壳体没有 groups，整件就是 0 号槽。
- * 所以按 group 求局部包围盒，画一圈黄框，"我现在改的是哪块"就看得见了。
+ * 所以按 group 求局部包围盒，在它八个角上画短棱，"我现在改的是哪块"就看得见了。
  *
  * 只在面板里点槽时出现，画面里点选仍是整件 —— 拾取粒度不跟槽走。
  * 尺寸比蓝色角标内收 6mm（角标外扩 12mm），细看是两层，不会糊在一起。
  */
-const SLOT_COLOR = 0xd98f00;
-/* 用 addons 的 fat line（LineSegments2）：线宽按屏幕像素给，远近都是 2px。
- *
- * 没用"像素恒粗方条"（蓝色角标那套）——它在这个框上会裂成断续虚线：长边 + 掠射角下，
- * 条形两个长面各自沿法线外偏 1 像素，中间就空了（放大截图看得很清楚）。
- * 也没用普通 LineSegments——WebGL 的 1px 线在浅色沙发上太弱。
- */
-const slotMat = new LineMaterial({
-  color: SLOT_COLOR,
-  linewidth: 2,                       // 像素；靠 resolution 换算
-  transparent: true,
-  opacity: 0.95,
-  /* 开深度测试的话，被别的部件挡住的棱会整条消失 —— 实测槽位框几乎看不见
-     （它本来就贴着部件包围盒，前后都有东西）。它是提示、不是几何，
-     干脆画在最上层：始终完整可见，代价是隔着家具也能看到。 */
-  depthTest: false,
-  depthWrite: false,
-});
-/* fat line 的线宽按像素算，画布尺寸一变就得同步 resolution（VDOM 尺寸不是自适应的）。
-   这里单独挂一个监听，而不是写进上面的 resize()：那个函数在本块之前就定义并调用过，
-   引用 slotMat 会撞上 TDZ。 */
-slotMat.resolution.set(canvas.clientWidth || 1, canvas.clientHeight || 1);
-addEventListener('resize', () => {
-  slotMat.resolution.set(canvas.clientWidth || 1, canvas.clientHeight || 1);
-});
-const slotMesh = new LineSegments2(
-  new LineSegmentsGeometry().fromEdgesGeometry(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1))),
-  slotMat,
-);
-slotMesh.frustumCulled = false;     // 手写矩阵，别让 three 按旧包围球剔掉
+const slotMesh = new LineSegments2(new LineSegmentsGeometry(), slotMat);
+slotMesh.frustumCulled = false;
 slotMesh.renderOrder = 19;          // 压在蓝色角标之下
 const slotRoot = new THREE.Group();
 slotRoot.matrixAutoUpdate = false;
@@ -389,57 +403,26 @@ function slotBounds(assetId, asset, slot) {
 let slotKey = '';
 let slotLocal = new THREE.Matrix4();   // 槽位包围盒：中心 + 尺寸（局部空间）
 
-/** 按当前选中槽重画黄框；没有物件就隐藏 */
+/** 按当前选中槽重画黄框；没有物件、或没有选中任何槽就隐藏 */
 function updateSlotBox() {
   const it = itemsById.get(selectedId);
   const asset = it && assets[it.asset];
   const proxy = selectedId != null ? proxies.get(selectedId) : null;
-  if (!it || !asset || !proxy) {
+  if (!it || !asset || !proxy || activeSlot < 0) {
     slotRoot.visible = false;
     return;
   }
-  const slot = Math.max(0, activeSlot);
+  const slot = activeSlot;
   const b = slotBounds(it.id, asset, slot);
   slotKey = `${it.id}:${slot}`;
   /* 外扩 6mm：贴着部件表面画会一半埋进去；蓝色角标是外扩 12mm，正好是两层 */
   const size = [0, 1, 2].map((i) => Math.max(0.01, b.hi[i] - b.lo[i]) + 0.012);
   const c = [0, 1, 2].map((i) => (b.hi[i] + b.lo[i]) / 2);
-  slotLocal = new THREE.Matrix4().compose(
-    new THREE.Vector3(c[0], c[1], c[2]),
-    new THREE.Quaternion(),
-    new THREE.Vector3(size[0], size[1], size[2]),
-  );
+  slotMesh.geometry = bracketGeometry(size[0], size[1], size[2]);
+  slotLocal = new THREE.Matrix4().makeTranslation(c[0], c[1], c[2]);
   slotRoot.matrix.copy(proxy.matrix).multiply(slotLocal);
   slotRoot.matrixWorldNeedsUpdate = true;
   slotRoot.visible = true;
-}
-
-/**
- * 三维角标：八个角各三段短棱。比整圈线框克制 —— 不糊住材质，又能看出
- * 这个框在空间里的朝向（整圈线框看起来仍像贴图，角标才像三维）。
- */
-function bracketGeometry(w, h, d) {
-  const L = Math.min(0.22, Math.min(w, h, d) * 0.3);
-  const t = 0.004;                    // 只决定基准厚度，实际粗细由着色器按像素补足
-  const parts = [];
-  for (const sx of [-1, 1]) {
-    for (const sy of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        for (let axis = 0; axis < 3; axis++) {
-          const g = new THREE.BoxGeometry(
-            axis === 0 ? L : t, axis === 1 ? L : t, axis === 2 ? L : t,
-          );
-          const c = [sx * w / 2, sy * h / 2, sz * d / 2];
-          c[axis] -= (axis === 0 ? sx : axis === 1 ? sy : sz) * L / 2;
-          g.translate(c[0], c[1], c[2]);
-          parts.push(g);
-        }
-      }
-    }
-  }
-  const merged = mergeGeometries(parts, false);
-  for (const g of parts) g.dispose();
-  return merged;
 }
 
 let selLocal = new THREE.Matrix4();   // 局部包围盒：中心平移
@@ -555,7 +538,9 @@ refreshDeps();
  * 不重建场景；调参走 `{op:'materialParams'}`：只写 uniform，滑杆实时生效。
  * 两个都不会让重建计数动。 */
 const slotEdits = new Map();      // `${itemId}:${slot}` → { kind, base, desc }
-let activeSlot = 0;
+/* -1 = 没有选中任何槽。选中物件、切换物件、卡片每次展开都回到 -1：
+   槽位是「我要编辑哪一块」的显式动作，不该由上一次的残留决定。 */
+let activeSlot = -1;
 let seedCounter = 0;
 
 const deepClone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
@@ -784,7 +769,7 @@ function renderCard() {
   const tris = Math.round((asset.geometry.getAttribute('position')?.count ?? 0) / 3);
   const isGlb = Boolean(spec.glb[it.asset]);
   const slotCount = Math.max(1, asset.slots);
-  if (activeSlot >= slotCount) activeSlot = 0;
+  if (activeSlot >= slotCount) activeSlot = -1;
 
   const slotsHtml = Array.from({ length: slotCount }, (_, i) => {
     const entry = slotEntry(it, asset, i);
@@ -802,7 +787,7 @@ function renderCard() {
       <dt>位置</dt><dd data-pos>${fmtPos(proxy.matrix.toArray())}</dd>
       <dt>三角</dt><dd>${tris.toLocaleString('en-US')}</dd>
     </dl>
-    <div class="sect">材质槽<b>${activeSlot} 号槽</b></div>
+    <div class="sect">材质槽<b>${activeSlot >= 0 ? `${activeSlot} 号槽` : '未选槽位'}</b></div>
     ${slotsHtml}
     <div class="params" id="slotParams"></div>
     <div class="foot"><b>${it.fixed ? '固定' : '可拖动'}</b><span>${
@@ -811,7 +796,11 @@ function renderCard() {
 
   cardEl.classList.remove('hide');
   posEl = cardEl.querySelector('[data-pos]');
-  renderSlotParams(it, asset, activeSlot);
+  if (activeSlot >= 0) renderSlotParams(it, asset, activeSlot);
+  else {
+    const host = cardEl.querySelector('#slotParams');
+    if (host) host.innerHTML = '<div class="empty">点上面某一行的槽位，编辑它的材质。</div>';
+  }
 
   /* 槽位：点行选中，换下拉换材质 */
   cardEl.querySelectorAll('.slot').forEach((row) => {
@@ -833,10 +822,10 @@ function renderCard() {
   const b = asset.bounds;
   /* 外扩 12mm：正好贴着表面画会一半埋进家具里，看起来是断线的 */
   const local = [0, 1, 2].map((i) => Math.abs(b[1][i] - b[0][i]) + 0.024);
+  /* 几何按尺寸缓存（蓝框黄框共用同一份），同一件家具反复选中不重建、也不 dispose */
   const key = local.map((v) => v.toFixed(3)).join('|');
   if (key !== selGeoKey) {
     selGeoKey = key;
-    selSolid.geometry.dispose();
     selSolid.geometry = bracketGeometry(local[0], local[1], local[2]);
   }
   const c = [0, 1, 2].map((i) => (b[1][i] + b[0][i]) / 2);
@@ -857,7 +846,7 @@ const setSelected = (id) => {
     cardEl.classList.add('hide');
     return;
   }
-  activeSlot = 0;
+  activeSlot = -1;
   renderCard();
 };
 
@@ -926,10 +915,6 @@ function updateSelectionUi() {
 
   const W = canvas.clientWidth || 1;
   const H = canvas.clientHeight || 1;
-
-  /* 屏幕恒定粗细：深度 1 处 1 像素对应 2/(P11·H) 世界单位 */
-  const wpp = 2 / Math.max(1e-6, camera.projectionMatrix.elements[5] * H);
-  selSolidMat.uniforms.uWorldPerPx.value = wpp;
 
   const pts = hullPoints(selectedId, asset.geometry);
   const m = proxy.matrix;
@@ -1069,7 +1054,8 @@ window.__dbg = {
   drag: () => Boolean(drag),
   selected: () => selectedId,
   selRoot,
-  selSolidMat,
+  selMat,
+  slotMat,
   renderer,
   select: (id) => { setSelected(id); updateSelectionUi(); },
   /* 拖动回归用：拾取代理的 matrix 与 matrixWorld 是否同步。

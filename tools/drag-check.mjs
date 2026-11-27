@@ -67,13 +67,26 @@ try {
   assert.equal(selOverlay.children, 2, `overlay 里的对象数不对：${selOverlay.children}`);
   assert.equal(selOverlay.visible, true, 'overlay 里的线框没有显示');
   assert.equal(selOverlay.meshes, base.overlay.meshes, '加高亮后 stats.meshes 变了（角标不该进场景统计）');
-  assert.ok(selOverlay.drawCalls >= base.overlay.drawCalls + 2,
-    `高亮没有产生额外 draw call：${base.overlay.drawCalls}→${selOverlay.drawCalls}`);
-  assert.ok(selOverlay.drawCalls <= base.overlay.drawCalls + 3,
-    `高亮 draw call 超预算：+${selOverlay.drawCalls - base.overlay.drawCalls}`);
+  /* 刚选中、还没点槽位：只有蓝色角标在画 */
+  assert.equal(selOverlay.drawCalls, base.overlay.drawCalls + 1,
+    `只有角标时 draw call 不对：${base.overlay.drawCalls}→${selOverlay.drawCalls}`);
   const slotFrame = await page.evaluate(() => window.__dbg.slotFrame());
-  assert.equal(slotFrame.visible, true, '选中后槽位示意框没有出现');
-  assert.equal(slotFrame.slot, 0, '槽位示意框默认应该跟 0 号槽');
+  assert.equal(slotFrame.slot, -1, `选中物件后默认选中了 ${slotFrame.slot} 号槽`);
+  assert.equal(slotFrame.visible, false, '没有选中槽位时就出现了黄框');
+
+  /* 点槽位行 → 黄框出现，多 1 个 draw call */
+  await page.evaluate(() => {
+    document.querySelectorAll('#card .slot')[1].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  await new Promise(r => setTimeout(r, 200));
+  const withSlot = await page.evaluate(() => ({
+    frame: window.__dbg.slotFrame(),
+    overlay: window.__dbg.overlay(),
+  }));
+  assert.equal(withSlot.frame.slot, 1, '点槽位行没有切到 1 号槽');
+  assert.equal(withSlot.frame.visible, true, '选中槽位后没有出现黄框');
+  assert.equal(withSlot.overlay.drawCalls, base.overlay.drawCalls + 2,
+    `角标 + 黄框应该是 +2 个 draw call，实际 ${withSlot.overlay.drawCalls - base.overlay.drawCalls}`);
   assert.equal(base.caps.overlay, 1, 'describe() 没有上报 overlay 能力');
   assert.equal(base.caps.selection, 0, 'describe() 把 selection 报成了已实现（库并不做选中）');
 

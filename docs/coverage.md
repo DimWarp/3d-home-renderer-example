@@ -51,7 +51,7 @@
 | `setLights` 灯槽 + 亮灭 | interior | 关灯按钮；数值：program 数不变 |
 | `setCamera` | 全部 | 鼠标交互 |
 | `setQuality` 参数集 | perf / interior | 切档；数值：draw call 与 p95 跟着变 |
-| `overlay` + 自绘描边 | showroom | 点选出三维角标、点槽位出黄框；数值：draw call 各 +1，meshes 不变 |
+| `overlay` + 自绘描边 | showroom | 点选出蓝色角标、点槽位出黄色角标；数值：draw call 各 +1，meshes 不变 |
 | ~~`setSelection` / `setHover`~~ | — | **库不提供**（已拍板不做，长期有效）：描边/高亮全在示例侧自绘 |
 | `begin/endInteractive` | interior | 拖动期冻结；松手补算 |
 | `setCachePolicy('locked')` | interior | 切浏览态；数值：重建计数归零 |

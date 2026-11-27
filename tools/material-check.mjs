@@ -71,6 +71,26 @@ try {
   await sleep(350);
   assert.equal(await page.evaluate(() => window.__dbg.selected()), 'sofa');
 
+  /* 刚选中物件：一个槽都没选（不默认落在 0 号），也没有黄框、没有参数行 */
+  const initial = await page.evaluate(() => ({
+    slot: window.__dbg.slotFrame(),
+    params: document.querySelectorAll('#card #slotParams .prow').length,
+    title: document.querySelector('#card .sect b')?.textContent,
+  }));
+  assert.equal(initial.slot.slot, -1, `选中物件后默认选中了 ${initial.slot.slot} 号槽`);
+  assert.equal(initial.slot.visible, false, '没选槽位时就出现了黄框');
+  assert.equal(initial.params, 0, '没选槽位时就展开了参数行');
+  assert.equal(initial.title, '未选槽位', `卡片标题不对：${initial.title}`);
+
+  /* 点第一个槽位行：槽位被选中、黄框出现、参数展开 */
+  await page.evaluate(() => {
+    document.querySelectorAll('#card .slot')[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  await sleep(250);
+  const picked = await page.evaluate(() => window.__dbg.slotFrame());
+  assert.equal(picked.slot, 0, '点槽位行没有选中该槽');
+  assert.equal(picked.visible, true, '选中槽位后没有出现黄框');
+
   const card = await page.evaluate(() => {
     const sels = [...document.querySelectorAll('#card .slot select')];
     return {
