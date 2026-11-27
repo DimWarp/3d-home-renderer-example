@@ -12,9 +12,8 @@ dist/
 baseline/**/*.png
 baseline/*.png
 
-# 素材：体积大，按需提交。按扩展名忽略，目录结构（.gitkeep）与文档照常入库。
-# 需要提交某个素材时：git add -f assets/xxx/yyy.glb
-assets/**/*.glb
+# 素材：GLB 模型照常入库（场景走 assets/ 相对路径，clone 下来即可运行）；
+# 其余大体积格式（源贴图 / HDR / 归档）仍按需提交：git add -f assets/xxx/yyy.png
 assets/**/*.gltf
 assets/**/*.bin
 assets/**/*.fbx
