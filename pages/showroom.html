@@ -53,20 +53,11 @@
   #edStatus[data-kind=ok]{color:#79b98a}
   #edStatus[data-kind=warn]{color:#c9a44e}
   #edStatus[data-kind=err]{color:#d97b7b}
-  /* 性能分段：段名 + 占提交的横条 + 提交 p50/p95 + GPU p50/p95 */
-  #panelBody .pgrp{margin:9px 0 2px;font-size:10px;color:#6f7d92;letter-spacing:.6px}
-  #panelBody .perfrow{display:grid;grid-template-columns:52px 1fr 64px 64px;align-items:center;
-    gap:5px;margin:3px 0;font-size:10.5px;color:#a9b8cc}
-  #panelBody .perfrow .pl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  #panelBody .perfrow .bar{height:6px;background:#0d1320;border-radius:3px;overflow:hidden}
-  #panelBody .perfrow .bar i{display:block;height:100%;background:#5b8ff0}
-  #panelBody .perfrow .val{text-align:right;color:#8fa1b8;font-variant-numeric:tabular-nums;
-    white-space:nowrap}
-  #panelBody .perfrow .val.gpu{color:#a08a55}
-  /* 统计开关（统计 / GPU） */
-  #panelBody .pgrp .ptg{float:right;font-weight:400;letter-spacing:0}
-  #panelBody .pgrp .ptg label{margin-left:7px;color:#7d8ba0;cursor:pointer}
-  #panelBody .pgrp .ptg input{vertical-align:-1px}
+  /* HUD 里的性能分段开关：#hud 不接指针，只有这一行放开 */
+  #hud .ptg{pointer-events:auto;display:block;margin-top:3px;font-size:11px}
+  #hud .ptg label{margin-right:10px;color:#8fa1b8;cursor:pointer}
+  #hud .ptg input{vertical-align:-1px}
+  #hud .ptg .phint{margin-left:6px;color:#5f6a7a;font-size:10.5px}
 
   /* ── 右侧：物件信息 + 材质槽 ── */
   #card{position:fixed;right:16px;top:16px;width:288px;z-index:7;

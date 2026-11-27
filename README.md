@@ -93,11 +93,10 @@ node tools/compare.mjs .cache/ref/overview.png .cache/lib/overview.png --out .ca
   左侧是可折叠的**场景级渲染参数**面板，内容由 `renderer.describe()` 生成（`npm run material:check` 断言面板项数与 schema 一致、换材质不重建）。
   19 项分两段：「即时生效」走 uniform，「需要重建 pass」松手才提交；`MSAA`、`阴影贴图上限` 这类"几选一"用下拉
   （滑杆会拖出 1536 这种不在 2 的幂上的值，库还得回头 snap）。
-  左面板底部是**性能分段**（库 M4-4 的 `stats.segments`）：每段一行「中文名 + 占提交的横条
-  + 提交 p50/p95 + GPU p50/p95」，外加整帧 GPU 一行。标题右侧两个开关（**库内统计默认关闭**）：
-  **统计**（勾上才开始计时，取消 = `stats.segments` 回 null、frame 归零）与
-  **GPU**（只停计时查询，CPU 分段照常）。分段之和 = 库内提交；
-  和 raf 间隔的差是 GPU 执行 + vsync + 页面自己的代码——不是漏统计
+  **性能分段常驻在左下角 HUD 卡片里**（库 M4-4 的 `stats.segments`）：每段一行
+  「中文名 提交p50 / GPU p50」，没有样本的段不显示，底部是「统计 / GPU」两个开关
+  （**库内统计默认关闭**：勾「统计」才开始计时，取消 = `stats.segments` 回 null、frame 归零；
+  「GPU」只停计时查询，CPU 分段照常）
   **HUD 第三行加 fps**：`fps 60 · 均 59.8 · 掉帧 2/120`（掉帧预算 = p50 × 1.5，自适应刷新率）
   **`?q=low` 是一档降档演示**：`setQuality({ dprCap:1, aoScale:.35, shadowSize:1024, shadowUpdateHz:15, msaa:0 })` —— 库只暴露能省什么，换不换由调用者按实测决定
 - ✅ **帧时间**：HUD 第三行是 `帧 p50 / p95（库内 …）`。前者是 **raf 间隔**（端到端，验收看这个），

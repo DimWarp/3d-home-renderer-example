@@ -974,51 +974,44 @@ addEventListener('keydown', (e) => {
   }
 });
 
-/* ── 面板：性能分段（库 M4-4 的 stats.segments）─────────────────────
-   每段一行：中文名 + 占提交的横条 + p50/p95（右一列是 GPU，扩展不支持时是 —）。
-   数字每 20 帧刷一次（和 HUD 同节奏）。
-   分段之和 = 库内提交；它和 raf 间隔的差是 GPU 执行 + vsync + 页面自己的代码，
-   不是"哪里漏统计了"—— 这是这套数据最容易被读错的地方。 */
+/* ── HUD：性能分段（库 M4-4 的 stats.segments）常驻左下角卡片 ─────────
+   每段一行「中文名 提交p50 / GPU p50」，没有样本的段（平时 resize）不显示。
+   统计开关也收进卡片：#hud 本身 pointer-events:none 不接指针，
+   开关那一行单独放开。 */
 const SEG_NAMES = {
   shadow: '阴影', resize: '换画布', scene: '主渲染', ao: '接触阴影', fog: '体积雾',
   composite: '合成', bloom: '辉光', grade: '调色', output: '输出',
 };
-const perfSect = document.createElement('div');
-perfSect.innerHTML = `
-  <div class="pgrp">性能分段（提交 / GPU）<span class="ptg">
-    <label title="库内统计默认关闭；勾上后开始计时（stats.frame / stats.segments）"><input type="checkbox" id="statOn">统计</label>
-    <label title="GPU 计时查询（有驱动开销）；CPU 分段不受它影响"><input type="checkbox" id="statGpu">GPU</label>
-  </span></div>
-  <div id="perfRows"></div>
-  <div class="empty">分段之和 = 库内提交；与 raf 间隔的差 = GPU + vsync + 页面代码</div>`;
-panelBody.appendChild(perfSect);
-const perfRowsEl = perfSect.querySelector('#perfRows');
-const updatePerfPanel = () => {
-  const seg = renderer.stats.segments;
-  if (!seg) { perfRowsEl.textContent = '统计已关闭（renderer.setStats）'; return; }
-  const sum = Object.values(seg.passes).reduce((s2, p) => s2 + Math.max(0, p.cpu.p50), 0) || 1;
-  const fmt = (w) => (w && w.samples ? `${w.p50.toFixed(2)}/${w.p95.toFixed(2)}` : '—');
-  let html = '';
-  for (const [key, p] of Object.entries(seg.passes)) {
-    const share = Math.round((Math.max(0, p.cpu.p50) / sum) * 100);
-    html += `<div class="perfrow"><span class="pl" title="${key}">${SEG_NAMES[key] ?? key}</span>`
-      + `<div class="bar"><i style="width:${share}%"></i></div>`
-      + `<span class="val">${fmt(p.cpu)}</span><span class="val gpu">${p.gpu ? fmt(p.gpu) : '—'}</span></div>`;
-  }
-  html += `<div class="perfrow"><span class="pl" title="__frame">GPU 整帧</span>`
-    + `<div class="bar"><i style="width:${seg.frame ? Math.min(100, seg.frame.p50 / 16.7 * 100) : 0}%"></i></div>`
-    + `<span class="val">${seg.frame ? fmt(seg.frame) : '—'}</span><span class="val gpu">—</span></div>`;
-  perfRowsEl.innerHTML = html;
-};
-updatePerfPanel();
+const perfState = { enabled: false, gpu: false };
+const escHtml = (s) => s.replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
+let hudBase = '';   // 正文（纯文本），loop 每 20 帧更新一次
 
-/* 统计开关：enabled 关全套、gpu 只关查询。走库的 setStats —— 管线重建后仍生效 */
-for (const [id, key] of [['statOn', 'enabled'], ['statGpu', 'gpu']]) {
-  perfSect.querySelector(`#${id}`).addEventListener('change', (e) => {
-    renderer.setStats({ [key]: e.target.checked });
-    updatePerfPanel();
-  });
-}
+const renderHud = () => {
+  const seg = renderer.stats.segments;
+  let perf;
+  if (!seg) {
+    perf = '性能分段：统计已关（勾下方「统计」开启）';
+  } else {
+    perf = '性能分段 ms（提交/GPU）';
+    for (const [key, p] of Object.entries(seg.passes)) {
+      if (!p.cpu.samples) continue;
+      perf += `\n  ${SEG_NAMES[key] ?? key}  ${p.cpu.p50.toFixed(2)} / ${p.gpu ? p.gpu.p50.toFixed(2) : '—'}`;
+    }
+    if (seg.frame) perf += `\n  GPU 整帧  — / ${seg.frame.p50.toFixed(2)}`;
+  }
+  hud.innerHTML = `${escHtml(hudBase)}\n${escHtml(perf)}\n`
+    + `<span class="ptg"><label><input type="checkbox" id="statOn"${perfState.enabled ? ' checked' : ''}>统计</label>`
+    + `<label><input type="checkbox" id="statGpu"${perfState.gpu ? ' checked' : ''}>GPU</label>`
+    + `<span class="phint">库内每帧耗时 / 分段</span></span>`;
+};
+
+/* 开关用事件委托（innerHTML 每 20 帧重建节点，直接绑会丢） */
+hud.addEventListener('change', (e) => {
+  if (e.target.id === 'statOn') { perfState.enabled = e.target.checked; renderer.setStats({ enabled: perfState.enabled }); }
+  else if (e.target.id === 'statGpu') { perfState.gpu = e.target.checked; renderer.setStats({ gpu: perfState.gpu }); }
+  else return;
+  renderHud();
+});
 
 /* ── 右侧卡片：物件信息 + 每个材质槽的选材质与调参 ─────────────────────
  *
@@ -1872,15 +1865,15 @@ const loop = () => {
   renderer.render(clock.getDelta());
   updateSelectionUi();
   if (++frames % 20 === 0) {
-    updatePerfPanel();
     const s = renderer.stats;
-    hud.textContent = `客厅 + 书房 · 物件 ${s.items} → mesh ${s.meshes}（实例组 ${s.groups}，${s.instances} 件）· 材质 ${s.materials} · draw ${s.drawCalls}\n`
+    hudBase = `客厅 + 书房 · 物件 ${s.items} → mesh ${s.meshes}（实例组 ${s.groups}，${s.instances} 件）· 材质 ${s.materials} · draw ${s.drawCalls}\n`
       + `三角 ${s.triangles} · 重建 ${s.rebuilds} · 告警 ${warnings.length}\n`
       + `帧 p50 ${ftPct(0.5).toFixed(1)}ms · p95 ${ftPct(0.95).toFixed(1)}ms`
       + `（库内 ${s.frame.samples ? `${s.frame.p95.toFixed(2)}ms / ${s.frame.samples} 帧` : '统计已关'}）\n`
       + `fps ${ftInstant().toFixed(0)} · 均 ${ftAvg().toFixed(1)} · 掉帧 ${ftDrops()}/${ftCount}\n`
       + `选中 ${selectedId ? (labels.get(selectedId) ?? selectedId) : '无'} · ${
         drag ? '拖动中' : '点击选中，再次按住可拖动'}`;
+    renderHud();
   }
   requestAnimationFrame(loop);
 };
