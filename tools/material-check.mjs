@@ -216,7 +216,8 @@ try {
     };
   });
   assert.equal(bySelect.slot, 4, `点开下拉没有选中该槽：${bySelect.slot}`);
-  assert.equal(bySelect.head, '4 号槽', `槽位标题没跟着变：${bySelect.head}`);
+  /* 槽标题现在带 GLB 材质名（`4 · 1006`），没有名字的资产才是 `4 号槽` */
+  assert.match(bySelect.head, /^4(\s·\s\S+)?$/, `槽位标题没跟着变：${bySelect.head}`);
   assert.deepEqual(bySelect.on, [4], `行高亮不对：${bySelect.on}`);
   assert.equal(bySelect.same, true, '切槽时重建了下拉节点（会把正在展开的下拉关掉）');
   assert.ok(bySelect.params > 0, '选中槽后参数区没有展开');

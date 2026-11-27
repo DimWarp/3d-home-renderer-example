@@ -114,42 +114,54 @@ async function loadGlb(desc, texId) {
   gltf.scene.updateMatrixWorld(true);
 
   const parts = [];
+  /* 槽名：优先 GLB 材质名（美术就是按它认部件的），其次网格名。
+     面板的槽位列表用它显示，"20 号槽"才找得到是灯罩还是灯臂。 */
+  const slotNames = [];
   /* 每个 primitive 自带的材质：下拉里的"文件"就是它，贴图原样用。
      glTF 的 metallicRoughness 与 occlusion 通常是同一张图（ORM 打包），
      所以按 `orm` 一张喂三槽，剩下的不与它重合的 AO 才单独给。 */
   const fileMats = [];
   gltf.scene.traverse((o) => {
     if (!o.isMesh) return;
+    /* GLTFLoader 每个 primitive 建一个 Mesh，所以 material 不会是数组；
+       这里仍按数组兜底取第一个，保证 fileMats / slotNames 与 parts 一一对齐 */
     const src = Array.isArray(o.material) ? o.material[0] : o.material;
-    if (!src) { fileMats.push(null); return; }
-    const ormSrc = src.roughnessMap ?? src.metalnessMap ?? null;
-    const aoStrength = typeof src.aoMapIntensity === 'number' ? src.aoMapIntensity : 1;
-    fileMats.push({
-      /* 注意层级：IR 里只有 `map` 在材质顶层，法线/ORM/AO/自发光都在 `pbr` 里面 */
-      map: texId(src.map),
-      pbr: {
-        color: `#${src.color ? src.color.getHexString() : 'cccccc'}`,
-        tint: 'multiply',
-        roughness: typeof src.roughness === 'number' ? src.roughness : 1,
-        metalness: typeof src.metalness === 'number' ? src.metalness : 0,
-        normal: src.normalMap ? {
-          map: texId(src.normalMap),
-          /* glTF 是 OpenGL 朝上；加载器若已经翻过（normalScale.y < 0），翻回来交给库的 flipY */
-          scale: Math.abs(src.normalScale?.y ?? 1),
-          flipY: (src.normalScale?.y ?? 1) < 0,
-        } : null,
-        orm: ormSrc ? { map: texId(ormSrc), aoStrength } : null,
-        ao: src.aoMap && src.aoMap !== ormSrc ? { map: texId(src.aoMap), strength: aoStrength } : null,
-        emissive: src.emissiveMap ? {
-          color: `#${src.emissive ? src.emissive.getHexString() : '000000'}`,
-          map: texId(src.emissiveMap),
-          intensity: typeof src.emissiveIntensity === 'number' ? src.emissiveIntensity : 1,
-        } : null,
-        alpha: src.transparent ? 'blend' : (src.alphaTest > 0 ? 'mask' : 'opaque'),
-        alphaCutoff: src.alphaTest > 0 ? src.alphaTest : 0.5,
-        doubleSided: src.side === THREE.DoubleSide,
-      },
-    });
+    if (!src) { fileMats.push(null); slotNames.push(o.name || null); }
+    else {
+      const ormSrc = src.roughnessMap ?? src.metalnessMap ?? null;
+      const aoStrength = typeof src.aoMapIntensity === 'number' ? src.aoMapIntensity : 1;
+      fileMats.push({
+        /* 注意层级：IR 里只有 `map` 在材质顶层，法线/ORM/AO/自发光都在 `pbr` 里面 */
+        map: texId(src.map),
+        pbr: {
+          color: `#${src.color ? src.color.getHexString() : 'cccccc'}`,
+          tint: 'multiply',
+          roughness: typeof src.roughness === 'number' ? src.roughness : 1,
+          metalness: typeof src.metalness === 'number' ? src.metalness : 0,
+          /* glTF 的透明度在 baseColorFactor[3]（磨砂灯罩 0.25 这类）。
+             GLTFLoader 把它放进 material.opacity —— 不带上的话，
+             blend 只有开关没有强度，透明件会渲染成不透明的固有色。 */
+          opacity: typeof src.opacity === 'number' ? src.opacity : 1,
+          normal: src.normalMap ? {
+            map: texId(src.normalMap),
+            /* glTF 是 OpenGL 朝上；加载器若已经翻过（normalScale.y < 0），翻回来交给库的 flipY */
+            scale: Math.abs(src.normalScale?.y ?? 1),
+            flipY: (src.normalScale?.y ?? 1) < 0,
+          } : null,
+          orm: ormSrc ? { map: texId(ormSrc), aoStrength } : null,
+          ao: src.aoMap && src.aoMap !== ormSrc ? { map: texId(src.aoMap), strength: aoStrength } : null,
+          emissive: src.emissiveMap ? {
+            color: `#${src.emissive ? src.emissive.getHexString() : '000000'}`,
+            map: texId(src.emissiveMap),
+            intensity: typeof src.emissiveIntensity === 'number' ? src.emissiveIntensity : 1,
+          } : null,
+          alpha: src.transparent ? 'blend' : (src.alphaTest > 0 ? 'mask' : 'opaque'),
+          alphaCutoff: src.alphaTest > 0 ? src.alphaTest : 0.5,
+          doubleSided: src.side === THREE.DoubleSide,
+        },
+      });
+      slotNames.push(src.name || o.name || null);
+    }
     let g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
     g.applyMatrix4(o.matrixWorld);
     if (!g.getAttribute('normal')) g.computeVertexNormals();
@@ -218,6 +230,7 @@ async function loadGlb(desc, texId) {
     geometry,
     bounds: boundsOf(geometry),
     slots: parts.length,
+    slotNames,
     uvMeters: desc.uvMeters ?? [1, 1],
     up: desc.up ?? 'y',
     fileMats,
@@ -1338,7 +1351,9 @@ function selectSlot(i) {
     row.classList.toggle('on', Number(row.dataset.slot) === i);
   });
   const head = cardEl.querySelector('#slotHead');
-  if (head) head.textContent = `${i} 号槽`;
+  if (head) {
+    head.textContent = asset.slotNames?.[i] ? `${i} · ${asset.slotNames[i]}` : `${i} 号槽`;
+  }
   renderSlotParams(it, asset, i);
   updateSlotBox();
 }
@@ -1469,10 +1484,17 @@ function renderCard() {
   const slotCount = Math.max(1, asset.slots);
   if (activeSlot >= slotCount) activeSlot = -1;
 
+  /** GLB 材质名（其次网格名）：槽位列表里显示它，"20 号槽"才找得到是哪块 */
+  const slotName = (i) => asset.slotNames?.[i] ?? null;
+  const headName = (i) => (slotName(i) ? `${i} · ${slotName(i)}` : `${i} 号槽`);
+
   const slotsHtml = Array.from({ length: slotCount }, (_, i) => {
     const entry = slotEntry(it, asset, i);
-    return `<div class="slot${i === activeSlot ? ' on' : ''}" data-slot="${i}">`
-      + `<span class="no">${i}</span><select data-slot="${i}">${slotSelectHtml(it, asset, i, entry)}</select></div>`;
+    const nm = slotName(i);
+    return `<div class="slot${nm ? '' : ' nonm'}${i === activeSlot ? ' on' : ''}" data-slot="${i}">`
+      + `<span class="no" title="${nm ?? ''}">${i}</span>`
+      + (nm ? `<span class="snm" title="${nm}">${nm}</span>` : '')
+      + `<select data-slot="${i}">${slotSelectHtml(it, asset, i, entry)}</select></div>`;
   }).join('');
 
   cardEl.innerHTML = `
@@ -1493,7 +1515,7 @@ function renderCard() {
     </div>
     <div class="sect">整件<b id="wholeTag">跟随材质</b></div>
     <div id="wholeParams"></div>
-    <div class="sect">材质槽<b id="slotHead">${activeSlot >= 0 ? `${activeSlot} 号槽` : '未选槽位'}</b></div>
+    <div class="sect">材质槽<b id="slotHead">${activeSlot >= 0 ? headName(activeSlot) : '未选槽位'}</b></div>
     ${slotsHtml}
     <div class="params" id="slotParams"></div>
     <div class="foot"><b>${it.fixed ? '固定' : '可拖动'}</b><span>${

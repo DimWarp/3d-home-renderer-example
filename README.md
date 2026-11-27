@@ -102,6 +102,10 @@ node tools/compare.mjs .cache/ref/overview.png .cache/lib/overview.png --out .ca
   （那个一开就要把整个场景再渲一遍）；走透明混合 + 菲涅耳 alpha + IBL 反射。
   槽位下拉里直接选「玻璃」就能换，四个参数（反射强度/磨砂/边缘青绿/正面不透）走 `patch` 实时生效。
   代价是没有折射位移（平窗玻璃看不出）、玻璃不投影、屏幕空间 AO 会在它下方轻微压暗
+- ✅ **槽位用文件命名**：GLB 材质名（其次网格名）显示在槽位列表与选中标题里
+  （`20 · Crystal_Clear_bump`）——"20 号槽"从此找得到是灯罩还是灯臂；程序化资产没有名字就只显示序号
+- ✅ **glTF 透明度保真**：`baseColorFactor[3]`（磨砂灯罩的 0.25）随 `pbr.opacity` 落进描述符
+  （库 2713b78 起）。之前 blend 只有开关没有强度，透明灯罩会渲染成不透明白色
 - ✅ **贴图通道**：GLB 的 baseColor / normal / ORM(metallicRoughness+occlusion) / emissive 都接上了，
   沙发与单椅的每个槽默认就用**文件原材质**（`materials: ['file']`）。贴图登记在 `ir.textures`，
   只给 `source`，色彩空间/包裹不覆盖加载器的结果；所有权随 `setScene` 交给库，换场景即释放。

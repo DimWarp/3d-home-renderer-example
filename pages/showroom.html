@@ -71,8 +71,13 @@
   #card .sect{margin:11px 0 5px;padding-top:9px;border-top:1px dashed rgba(120,150,200,.2);
     font-size:10px;color:#6f7d92;letter-spacing:.6px;display:flex;align-items:center;gap:6px}
   #card .sect b{margin-left:auto;color:#7d8ba0;font-weight:400;letter-spacing:0}
-  #card .slot{display:grid;grid-template-columns:18px 1fr;align-items:center;gap:6px;margin:4px 0}
+  #card .slot{display:grid;grid-template-columns:18px minmax(0,1fr) 88px;align-items:center;gap:6px;margin:4px 0}
   #card .slot .no{font:10px/1 ui-monospace,Consolas,monospace;color:#6f7d92;text-align:center}
+  /* GLB 材质名：截断显示，悬停看全名；程序化资产没有名字就是空 */
+  #card .slot .snm{font-size:9.5px;color:#7d8ba0;white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis}
+  /* 程序化资产没有槽名：整行宽度还给下拉 */
+  #card .slot.nonm{grid-template-columns:18px 1fr}
   #card .slot select{width:100%;box-sizing:border-box;background:#111722;border:1px solid #33405a;
     border-radius:4px;color:#dbe3f0;font-size:11px;padding:2px 3px}
   #card .slot.on select{border-color:#5b8ff0;box-shadow:0 0 0 1px rgba(91,143,240,.35)}
