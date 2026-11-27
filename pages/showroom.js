@@ -1738,6 +1738,8 @@ const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
 let drag = null;
 let pointerMode = null;      // 'select' | 'drag'
+let press = null;            // 按下后的"预备"状态：还没超过阈值，不知是拖还是点
+const DRAG_THRESHOLD = 3;    // 位移超过 3px 才算拖动；松手没超过 = 单击（选中）
 
 const setRay = (e) => {
   const r = canvas.getBoundingClientRect();
@@ -1751,43 +1753,39 @@ canvas.addEventListener('pointerdown', (e) => {
   const hit = raycaster.intersectObjects(pickables, false)[0];
   if (!hit) {
     setSelected(null);
-    pointerMode = null;
+    press = null;
     return;
   }
 
+  /* 按下只做"预备"：不选中（否则想拖动的第一下就弹卡片）、不进拖动。
+     是拖还是点，等 move 超阈值 / 松手时再定。 */
   const proxy = hit.object;
-  /* 先选中：这一次按下不拖 */
-  if (selectedId !== proxy.name) {
-    setSelected(proxy.name);
-    pointerMode = 'select';
-    drag = null;
-    controls.enabled = false;
-    canvas.setPointerCapture(e.pointerId);
-    return;
-  }
-
-  /* 已选中：这才开始拖动 */
   const startMatrix = proxy.matrix.clone();
   const y = new THREE.Vector3().setFromMatrixPosition(startMatrix).y;
   const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -y);
   const startPoint = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(plane, startPoint)) return;
-
-  drag = { id: proxy.name, proxy, startMatrix, startPoint, plane };
-  pointerMode = 'drag';
-  canvas.style.cursor = 'grabbing';
-  renderer.beginInteractive();
-  controls.enabled = false;
+  press = { id: proxy.name, proxy, startMatrix, startPoint, plane, x: e.clientX, y: e.clientY, moved: false };
+  controls.enabled = false;               // 物件上的按下不转相机（松手恢复）
   canvas.setPointerCapture(e.pointerId);
 }, true);
 
 canvas.addEventListener('pointermove', (e) => {
-  if (!drag) {
+  if (!press) {
     /* 悬停反馈：能拖的显示抓手，已选中的显示"可抓"，其余指针 */
     setRay(e);
     const hit = raycaster.intersectObjects(pickables, false)[0];
     canvas.style.cursor = !hit ? 'default' : (hit.object.name === selectedId ? 'grab' : 'pointer');
     return;
+  }
+  if (!press.moved) {
+    const dx = e.clientX - press.x, dy = e.clientY - press.y;
+    if (dx * dx + dy * dy < DRAG_THRESHOLD * DRAG_THRESHOLD) return;   // 3px 内仍算"还没动"
+    press.moved = true;
+    drag = press;                          // 真拖动：不改选中、不弹卡片
+    pointerMode = 'drag';
+    canvas.style.cursor = 'grabbing';
+    renderer.beginInteractive();
   }
   setRay(e);
   const hit = new THREE.Vector3();
@@ -1804,11 +1802,14 @@ canvas.addEventListener('pointermove', (e) => {
 }, true);
 
 const endPointer = (e) => {
-  if (!pointerMode) return;
+  if (!press && !drag) return;
   if (drag) renderer.endInteractive();
+  /* 松手没超过阈值 = 单击：这时候才选中（想拖动的第一下不会弹卡片） */
+  if (press && !press.moved && selectedId !== press.id) setSelected(press.id);
   controls.enabled = true;
   canvas.style.cursor = 'default';
   if (e?.pointerId != null && canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+  press = null;
   drag = null;
   pointerMode = null;
 };
@@ -1872,7 +1873,7 @@ const loop = () => {
       + `（库内 ${s.frame.samples ? `${s.frame.p95.toFixed(2)}ms / ${s.frame.samples} 帧` : '统计已关'}）\n`
       + `fps ${ftInstant().toFixed(0)} · 均 ${ftAvg().toFixed(1)} · 掉帧 ${ftDrops()}/${ftCount}\n`
       + `选中 ${selectedId ? (labels.get(selectedId) ?? selectedId) : '无'} · ${
-        drag ? '拖动中' : '点击选中，再次按住可拖动'}`;
+        drag ? '拖动中' : '单击选中 · 按住直接拖动'}`;
     renderHud();
   }
   requestAnimationFrame(loop);

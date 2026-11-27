@@ -160,6 +160,60 @@ try {
   assert.equal(await page.evaluate(() => window.__dbg.selected()), 'sofa',
     '拖动后点物件的新位置选不中它');
 
+  /* ── 拖 / 点区分（交互改版）：按下未选中的物件直接拖 → 不改选中、不弹卡片；
+     松手没动才算单击 → 这时才选中。 ── */
+  {
+    await page.evaluate(() => window.__dbg.select(null));
+    await new Promise(r => setTimeout(r, 150));
+    const otherPt = await page.evaluate(() => {
+      const d = window.__dbg;
+      const ids = d.objects.filter((i) => !i.fixed && i.id !== 'sofa').map((i) => i.id);
+      /* 在画面里扫一个能点中"任意未选中可动物件"的点（x≥300 避开左面板；
+         中心点可能被上层物件挡住，直接扫屏幕更稳） */
+      for (let y = 40; y < 690; y += 15) {
+        for (let x = 300; x < 960; x += 15) {
+          const hit = d.hitAt(x, y);
+          if (hit && ids.includes(hit)) return { id: hit, x, y };
+        }
+      }
+      return null;
+    });
+    assert.ok(otherPt, '画面里找不到可点中的未选中物件');
+
+    /* 未选中 → 按住拖动：drag 进入、selected 保持 null、卡片不弹 */
+    await page.mouse.move(otherPt.x, otherPt.y);
+    await page.mouse.down();
+    await page.mouse.move(otherPt.x + 60, otherPt.y + 10, { steps: 8 });
+    const during = await page.evaluate(() => ({
+      drag: window.__dbg.drag(), sel: window.__dbg.selected(), card: window.__dbg.card(),
+    }));
+    await page.mouse.up();
+    const afterUp = await page.evaluate(() => ({
+      drag: window.__dbg.drag(), sel: window.__dbg.selected(),
+    }));
+    assert.equal(during.drag, true, '未选中的物件按住拖动没有进入拖动');
+    assert.equal(during.sel, null, '拖动未选中的物件却选中了它（按下不应选中）');
+    assert.equal(during.card.visible, false, '拖动未选中的物件弹出了信息卡片');
+    assert.equal(afterUp.drag, false, 'pointerup 没有结束拖动');
+    assert.equal(afterUp.sel, null, '拖动结束时把物件选中了（拖动不该改选中）');
+
+    /* 未选中 → 按下松手没动：单击选中（拖动后位置变了，重新扫一个能点中它的点） */
+    const clickPt = await page.evaluate((id) => {
+      const d = window.__dbg;
+      for (let y = 40; y < 690; y += 15) {
+        for (let x = 300; x < 960; x += 15) {
+          if (d.hitAt(x, y) === id) return { x, y };
+        }
+      }
+      return null;
+    }, otherPt.id);
+    assert.ok(clickPt, '拖动后找不到可点中该物件的屏幕点');
+    await page.mouse.click(clickPt.x, clickPt.y);
+    await new Promise(r => setTimeout(r, 150));
+    assert.equal(await page.evaluate(() => window.__dbg.selected()), otherPt.id,
+      '按下松手（无位移）没有选中物件');
+  }
+
   console.log(`[drag] ok  rebuild ${before.rebuilds}→${after.stats.rebuilds}  draw ${after.stats.drawCalls}  at ${pt.x},${pt.y}`);
   console.log(`[overlay] ok  draw ${base.overlay.drawCalls}→${selOverlay.drawCalls}→${cleared.overlay.drawCalls}  meshes ${selOverlay.meshes}`);
   console.log(`[select] ok  ${ui.name} · ${ui.slots} 个材质槽`);
