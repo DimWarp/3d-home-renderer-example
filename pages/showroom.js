@@ -385,6 +385,9 @@ async function buildFromSpec() {
   proxies = next.proxies;
   fileMaterialIds = nextFileIds;
   itemsById = new Map(nextIr.items.map((it) => [it.id, it]));
+  /* 缩放还原的基准在这里定格：之后保存改写的 spec.scale 不算"原值" */
+  scaleBase.clear();
+  for (const p of spec.items) scaleBase.set(p.id, p.scale ? [...p.scale] : [1, 1, 1]);
   labels = new Map(spec.items.map((it) => [it.id, it.label ?? it.id]));
   warnings = renderer.setScene(nextIr);
   applyOverridesFromSpec();
@@ -1375,6 +1378,11 @@ let scaleDragInput = null;        // 正在拖的那个框：实时刷新它的�
 
 const clampScale = (v) => Math.max(MIN_SCALE, Math.round(v * 100) / 100);
 
+/* 「还原」的基准：**装配时**场景文件里记的 scale（不是当前 spec —— 保存会把
+   编辑过的值写回去，lazy 取就会把编辑值当成原值）。每场景重建清一次。 */
+const scaleBase = new Map();
+const scaleBaseOf = (item) => scaleBase.get(item.id) ?? [1, 1, 1];
+
 const eulerDeg = (q) => {
   const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
   return [round4(e.x * 180 / Math.PI), round4(e.y * 180 / Math.PI), round4(e.z * 180 / Math.PI)];
@@ -1393,6 +1401,11 @@ function wireScale(item, proxy) {
     return s;
   };
 
+  /* 「还原」的基准：装配时场景文件里记的缩放（和整件覆盖的"还原"同一语义） */
+  const base = scaleBaseOf(item);
+  const resetBtn = cardEl.querySelector('#scaleReset');
+  const same = (a, b) => Math.abs(a - b) < 1e-4;
+
   const show = (s) => {
     inputs.forEach((inp) => {
       if (document.activeElement === inp && inp !== scaleDragInput) return;  // 打字中别抢
@@ -1401,6 +1414,8 @@ function wireScale(item, proxy) {
     if (sizeEl && asset) {
       sizeEl.textContent = `${worldSize(proxy.matrix.toArray(), asset.bounds).map((v) => v.toFixed(2)).join(' × ')} m`;
     }
+    /* 没动过就禁用还原 —— 别装作能还原 */
+    if (resetBtn) resetBtn.disabled = same(s.x, base[0]) && same(s.y, base[1]) && same(s.z, base[2]);
   };
 
   const apply = (sx, sy, sz) => {
@@ -1469,6 +1484,8 @@ function wireScale(item, proxy) {
       else show(s);
     });
   }
+
+  resetBtn?.addEventListener('click', () => apply(base[0], base[1], base[2]));
   show(curScale());
 }
 
@@ -1507,7 +1524,7 @@ function renderCard() {
       <dt>位置</dt><dd data-pos>${fmtPos(proxy.matrix.toArray())}</dd>
       <dt>三角</dt><dd>${tris.toLocaleString('en-US')}</dd>
     </dl>
-    <div class="sect">缩放<b><label class="uni" title="勾上后改一个轴，三个轴一起变"><input type="checkbox" id="uniScale">等比</label></b></div>
+    <div class="sect">缩放<b><button class="rbtn" id="scaleReset" type="button" title="回到场景文件里记的缩放">还原</button><label class="uni" title="勾上后改一个轴，三个轴一起变"><input type="checkbox" id="uniScale">等比</label></b></div>
     <div class="scale" id="scaleRow">
       <span class="ax">X</span><input type="number" step="0.01" min="0.01" data-axis="x" title="按住左右拖动实时调，也可以直接输入">
       <span class="ax">Y</span><input type="number" step="0.01" min="0.01" data-axis="y" title="按住左右拖动实时调，也可以直接输入">
@@ -1814,6 +1831,7 @@ onSceneReloaded = () => {
   wholeEdited.clear();
   slotBoundsCache.clear();
   hullCache.clear();
+  scaleBase.clear();
   selGeoKey = '';
   for (const p of spec.items) {
     if (p.overrides) wholeEdited.set(p.id, new Set(Object.keys(p.overrides)));

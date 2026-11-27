@@ -114,8 +114,29 @@ try {
   assert.ok(Array.isArray(saved.chair.scale) && saved.chair.scale[0] > 1,
     `chair 的 scale 应落进 spec，实际 ${JSON.stringify(saved.chair.scale)}`);
 
+  /* ── 5. 还原按钮（等比勾选框左边）：回到场景文件记的缩放 ── */
+  await page.evaluate(() => window.__dbg.select('chair-den'));
+  let resetDisabled = await page.evaluate(() => document.getElementById('scaleReset')?.disabled);
+  assert.equal(resetDisabled, true, '没动过缩放的物件，还原应该禁用');
+
+  await page.evaluate(() => window.__dbg.select('sofa'));
+  resetDisabled = await page.evaluate(() => document.getElementById('scaleReset')?.disabled);
+  assert.equal(resetDisabled, false, '缩放过的物件，还原应该可用');
+
+  await page.evaluate(() => document.getElementById('scaleReset').click());
+  card = await readCard(page);
+  assert.deepEqual(card.vals, [1, 1, 1], `还原后三轴应回 1，实际 ${card.vals}`);
+  resetDisabled = await page.evaluate(() => document.getElementById('scaleReset')?.disabled);
+  assert.equal(resetDisabled, true, '还原后按钮应回到禁用');
+
+  const afterReset = await page.evaluate(() => {
+    window.__dbg.syncSpec();
+    return window.__dbg.spec.items.find((i) => i.id === 'sofa').scale;
+  });
+  assert.equal(afterReset, undefined, `还原后 spec 里不该再有 scale：${JSON.stringify(afterReset)}`);
+
   assert.deepEqual(errors, [], `页面报错：${errors.join(' | ')}`);
-  console.log('[scale] ok  等比默认开 · 拖动实时 · 实例组内缩放不重建 · rot 保留');
+  console.log('[scale] ok  等比默认开 · 拖动实时 · 实例组内缩放不重建 · rot 保留 · 还原');
 } finally {
   await browser.close();
 }
