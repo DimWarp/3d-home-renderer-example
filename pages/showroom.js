@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { HomeRenderer } from '3d-home-renderer';
 
 const hud = document.getElementById('hud');
@@ -239,29 +240,95 @@ addEventListener('resize', resize);
 
 /* ── 选中高亮 + 信息卡片 ─────────────────────────────────────────────
  *
- * 这一块**完全在调用者侧**，库一行没改。原因是能力边界：
- * describe().capabilities 里 selection = 0、overlay = 0，库也不暴露内部场景，
- * 所以既没有"给某个 item 加轮廓"的接口，也没有把额外对象塞进渲染流程的办法。
+ * 高亮走库的 overlay 挂载点（M3-1 之后新增）：`renderer.overlay` 是库挂在
+ * 渲染场景里的 Group，我们把线框放进去，于是它和场景一起过相机、过透视、
+ * 跟着物件矩阵走 —— 这才是世界空间里的选中框，不是贴在屏幕上的二维框。
  *
- * 于是高亮做成**屏幕空间选框**：把选中物件的包围盒八个角投影到屏幕，画一组角标。
- *   · 不往库里塞对象，不触发重建，解耦关系不动
- *   · 物件被沙发挡住时选框照样可见（世界空间的轮廓反而会看不见）
- *   · 代价：它不是"物件本身发光"。要后者得给库加 selection 通道（M3 的
- *     setSelection + 轮廓 pass），那属于库的里程碑，需要单独拍板。
+ * 分工：
+ *   · 库负责挂载与渲染，不读不改不 dispose 里面的东西
+ *   · "什么被选中"、"框长什么样"全在调用者（这里）
  */
-const selSvg = document.getElementById('sel');
 const selTag = document.getElementById('sel-tag');
 const cardEl = document.getElementById('card');
-const SVGNS = 'http://www.w3.org/2000/svg';
 
-const selFrame = document.createElementNS(SVGNS, 'rect');
-selFrame.setAttribute('class', 'frame');
-const selCorners = Array.from({ length: 4 }, () => {
-  const p = document.createElementNS(SVGNS, 'path');
-  p.setAttribute('class', 'corner');
-  return p;
+const SEL_COLOR = 0x3b82f6;
+
+/* 角标是三维方条，但**厚度按屏幕像素恒定**：
+   WebGL 的 LineSegments 线宽恒为 1px（近景太细、还不能调），
+   而固定世界厚度的方条在 12m 外只有 0.4 像素、等于消失（这是实测踩到的）。
+   所以顶点沿法线偏移 2*depth/(P11*H) * 半宽像素 —— 远近都是 2 像素粗的棱。
+   只画一层、开深度测试：被家具挡住的棱自动消失，像"隐线消除"。
+   试过再加一层关深度测试的透视层，但薄线在物体轮廓附近会被切成断续的虚线，
+   看着像 bug，不如只留实体层 —— 物件整个被挡住时靠标签和卡片仍然知道选中了谁。 */
+const selVertex = /* glsl */ `
+  uniform float uHalfPx;      // 半宽（像素）
+  uniform float uWorldPerPx;  // 深度 1 处，1 像素对应多少世界单位
+  void main() {
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    vec3 n = normalize(normalMatrix * normal);
+    mv.xyz += n * (uHalfPx * uWorldPerPx * -mv.z);
+    gl_Position = projectionMatrix * mv;
+  }`;
+
+const selFragment = /* glsl */ `
+  uniform vec3 uColor;
+  uniform float uAlpha;
+  void main() { gl_FragColor = vec4(uColor, uAlpha); }`;
+
+const makeSelMat = (alpha, depthTest) => new THREE.ShaderMaterial({
+  vertexShader: selVertex,
+  fragmentShader: selFragment,
+  transparent: true,
+  depthWrite: false,
+  depthTest,
+  uniforms: {
+    uHalfPx: { value: 1.2 },
+    uWorldPerPx: { value: 0.001 },
+    uColor: { value: new THREE.Color(SEL_COLOR) },
+    uAlpha: { value: alpha },
+  },
 });
-selSvg.append(selFrame, ...selCorners);
+
+const selSolidMat = makeSelMat(0.95, true);
+const selRoot = new THREE.Group();
+selRoot.matrixAutoUpdate = false;   // 矩阵由调用者每帧写
+const selSolid = new THREE.Mesh(new THREE.BufferGeometry(), selSolidMat);
+selSolid.frustumCulled = false;     // 手写矩阵，别让 three 按旧包围球剔掉
+selSolid.renderOrder = 20;
+selRoot.add(selSolid);
+selRoot.visible = false;
+renderer.overlay.add(selRoot);
+
+/**
+ * 三维角标：八个角各三段短棱。比整圈线框克制 —— 不糊住材质，又能看出
+ * 这个框在空间里的朝向（整圈线框看起来仍像贴图，角标才像三维）。
+ */
+function bracketGeometry(w, h, d) {
+  const L = Math.min(0.22, Math.min(w, h, d) * 0.3);
+  const t = 0.004;                    // 只决定基准厚度，实际粗细由着色器按像素补足
+  const parts = [];
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        for (let axis = 0; axis < 3; axis++) {
+          const g = new THREE.BoxGeometry(
+            axis === 0 ? L : t, axis === 1 ? L : t, axis === 2 ? L : t,
+          );
+          const c = [sx * w / 2, sy * h / 2, sz * d / 2];
+          c[axis] -= (axis === 0 ? sx : axis === 1 ? sy : sz) * L / 2;
+          g.translate(c[0], c[1], c[2]);
+          parts.push(g);
+        }
+      }
+    }
+  }
+  const merged = mergeGeometries(parts, false);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+let selLocal = new THREE.Matrix4();   // 局部包围盒：中心平移
+let selGeoKey = '';
 
 const BASE_NAMES = {
   oak: '橡木', walnut: '胡桃木', darkwood: '深色木', whiteoak: '白橡',
@@ -281,7 +348,7 @@ const setSelected = (id) => {
   selectedId = id;
   posEl = null;
   if (id == null) {
-    selSvg.classList.add('hide');
+    selRoot.visible = false;
     selTag.classList.add('hide');
     cardEl.classList.add('hide');
     return;
@@ -343,19 +410,35 @@ function renderCard() {
       it.fixed ? '壳体不参与选中' : '按住拖动 · 点空白取消'
     }</span></div>`;
   cardEl.classList.remove('hide');
-  selSvg.classList.remove('hide');
   selTag.classList.remove('hide');
   posEl = cardEl.querySelector('[data-pos]');
+
+  /* 三维角标：几何按**局部**包围盒尺寸生成（矩阵里本来就带缩放），
+     同一件家具反复选中时不重建。 */
+  const b = asset.bounds;
+  /* 外扩 12mm：正好贴着表面画会一半埋进家具里，看起来是断线的 */
+  const local = [0, 1, 2].map((i) => Math.abs(b[1][i] - b[0][i]) + 0.024);
+  const key = local.map((v) => v.toFixed(3)).join('|');
+  if (key !== selGeoKey) {
+    selGeoKey = key;
+    selSolid.geometry.dispose();
+    selSolid.geometry = bracketGeometry(local[0], local[1], local[2]);
+  }
+  const c = [0, 1, 2].map((i) => (b[1][i] + b[0][i]) / 2);
+  selLocal = new THREE.Matrix4().makeTranslation(c[0], c[1], c[2]);
+  selRoot.matrix.copy(proxy.matrix).multiply(selLocal);
+  selRoot.matrixWorldNeedsUpdate = true;
+  selRoot.visible = true;
 }
 
-/* 选框：每帧跟着相机和矩阵走，拖动物件时也跟得上 */
 const _v = new THREE.Vector3();
 const _w = new THREE.Vector3();
 const _inv = new THREE.Matrix4();
+let lastBox = null;
 
-/* 直接投 AABB 的八个角，透视下前下角会被拉到很低，框套得比家具大一圈。
-   改成先在局部空间取 26 个方向的极值点（近似凸包），只投这些点：
-   对凸出部分贴合得多，成本是每件资产加载时一遍顶点扫描，之后每帧 26 次投影。 */
+/* 角标是世界空间的，标签是 DOM 的：标签要贴住物件上沿，所以还是要算一遍
+   屏幕包围盒。投 AABB 八角在透视下会把"前下角"拉得很低，框比家具大一圈；
+   改投 26 个方向的极值点（近似凸包），贴得紧，每帧只 26 次投影。 */
 const HULL_DIRS = [];
 for (let x = -1; x <= 1; x++) {
   for (let y = -1; y <= 1; y++) {
@@ -392,11 +475,20 @@ function updateSelectionUi() {
   const asset = proxy && item && assets[item.asset];
   if (!proxy || !asset) return;
 
+  /* 三维角标跟着物件矩阵走（拖动时每帧写一次，不重建场景） */
+  selRoot.matrix.copy(proxy.matrix).multiply(selLocal);
+  selRoot.matrixWorldNeedsUpdate = true;
+
+  /* 标签（DOM）需要屏幕位置，所以还是要投影一遍近似凸包 */
   const pts = hullPoints(selectedId, asset.geometry);
   const m = proxy.matrix;
   _inv.copy(camera.matrixWorldInverse);
   const W = canvas.clientWidth || 1;
   const H = canvas.clientHeight || 1;
+
+  /* 屏幕恒定粗细：深度 1 处 1 像素对应 2/(P11·H) 世界单位 */
+  const wpp = 2 / Math.max(1e-6, camera.projectionMatrix.elements[5] * H);
+  selSolidMat.uniforms.uWorldPerPx.value = wpp;
 
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   let front = 0;
@@ -413,27 +505,11 @@ function updateSelectionUi() {
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
   }
-  if (!front || minX > maxX) { selSvg.classList.add('hide'); selTag.classList.add('hide'); return; }
-  selSvg.classList.remove('hide');
+  if (!front || minX > maxX) { selTag.classList.add('hide'); lastBox = null; return; }
   selTag.classList.remove('hide');
+  lastBox = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
 
-  const w = Math.max(2, maxX - minX);
-  const h = Math.max(2, maxY - minY);
-  selFrame.setAttribute('x', minX.toFixed(1));
-  selFrame.setAttribute('y', minY.toFixed(1));
-  selFrame.setAttribute('width', w.toFixed(1));
-  selFrame.setAttribute('height', h.toFixed(1));
-
-  const L = Math.min(16, w * 0.35, h * 0.35);
-  const p = [
-    `M${minX},${minY + L}L${minX},${minY}L${minX + L},${minY}`,
-    `M${maxX - L},${minY}L${maxX},${minY}L${maxX},${minY + L}`,
-    `M${maxX},${maxY - L}L${maxX},${maxY}L${maxX - L},${maxY}`,
-    `M${minX + L},${maxY}L${minX},${maxY}L${minX},${maxY - L}`,
-  ];
-  for (const [i, c] of selCorners.entries()) c.setAttribute('d', p[i]);
-
-  /* 标签压在选框上沿；顶到屏幕边缘就翻到框内 */
+  /* 标签压在物件上沿；顶到屏幕边缘就翻到物件内 */
   const above = minY > 30;
   selTag.style.left = `${Math.min(Math.max((minX + maxX) / 2, 40), W - 40).toFixed(1)}px`;
   selTag.style.top = `${(above ? minY - 4 : minY + 14).toFixed(1)}px`;
@@ -552,15 +628,25 @@ window.__dbg = {
   stats: () => renderer.stats,
   drag: () => Boolean(drag),
   selected: () => selectedId,
+  selRoot,
+  selSolidMat,
+  renderer,
   select: (id) => { setSelected(id); updateSelectionUi(); },
   card: () => ({
     visible: !cardEl.classList.contains('hide'),
     text: cardEl.textContent.replace(/\s+/g, ' ').trim(),
     pos: posEl?.textContent ?? null,
   }),
-  frame: () => {
-    const r = selFrame.getBoundingClientRect();
-    return { visible: !selSvg.classList.contains('hide'), w: r.width, h: r.height, x: r.x, y: r.y };
-  },
-  renderer: null,
+  frame: () => ({
+    visible: selRoot.visible,
+    w: lastBox?.w ?? 0, h: lastBox?.h ?? 0, x: lastBox?.x ?? 0, y: lastBox?.y ?? 0,
+  }),
+  overlay: () => ({
+    children: renderer.overlay.children.length,
+    visible: selRoot.visible,
+    drawCalls: renderer.stats.drawCalls,
+    meshes: renderer.stats.meshes,
+    rebuilds: renderer.stats.rebuilds,
+  }),
+  describe: () => renderer.describe(),
 };

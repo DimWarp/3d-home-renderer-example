@@ -53,7 +53,7 @@ node tools/compare.mjs .cache/ref/overview.png .cache/lib/overview.png --out .ca
 - ✅ **M1-0 完成**：固定机位截图工具链、参考场景冻结、数值自检路径打通
 - ✅ 场景与库同版本：**three 0.187.0**
 - ✅ `pages/interior.html` 已能出图：库的 M1-4（几何/材质/灯）与 M1-6（AO/雾/景深/辉光/调色）都已接上
-- ✅ `pages/showroom.html` 可拖动物件：先点击选中，再按住已选中的物件拖动；选中态给屏幕空间选框 + 右侧信息卡片（尺寸/位置/三角/材质），**无需库提供 selection 能力**——库不暴露内部场景，高亮只能画在 DOM 上；
+- ✅ `pages/showroom.html` 可拖动物件：先点击选中，再按住已选中的物件拖动；选中态是**三维角标**（放进库的 `renderer.overlay`，跟场景一起过相机）+ 右侧信息卡片（尺寸/位置/三角/材质）；
   地板/墙/窗/门洞是有厚度的固定壳体，不参与拾取；调用者拾取，库只收 `setTransforms`，`npm run drag:check` 断言重建计数不变、卡片跟随更新
 - ⬜ 材质质感（木地板板缝、石灰洗刷痕、织物）→ 等库的 M2
 

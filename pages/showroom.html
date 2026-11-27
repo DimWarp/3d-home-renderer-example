@@ -13,12 +13,7 @@
     pointer-events:none;white-space:pre;background:rgba(10,12,17,.52);border-radius:6px;
     padding:6px 9px;backdrop-filter:blur(3px)}
 
-  /* ── 选中高亮：屏幕空间选框 ───────────────────────────
-     库没有 selection 通道，也不暴露内部场景，所以高亮只能画在 DOM 上：
-     把物件包围盒投影到屏幕，画四角。好处是遮挡时也看得见。 */
-  #sel{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:5}
-  #sel .frame{fill:rgba(111,168,255,.05);stroke:rgba(111,168,255,.62);stroke-width:1}
-  #sel .corner{fill:none;stroke:#8dbcff;stroke-width:2.5;stroke-linecap:square}
+  /* 选中框本身在三维里（库的 overlay 组），DOM 只留一个贴住物件的标签 */
   #sel-tag{position:fixed;z-index:6;pointer-events:none;transform:translate(-50%,-100%);
     background:#2f6fe0;color:#fff;font-size:11px;line-height:1;padding:4px 7px;border-radius:4px;
     box-shadow:0 2px 8px rgba(0,0,0,.45);white-space:nowrap}
@@ -50,7 +45,6 @@
 </head>
 <body>
 <canvas id="view"></canvas>
-<svg id="sel" class="hide"></svg>
 <div id="sel-tag" class="hide"></div>
 <div id="card" class="hide"></div>
 <div id="hud">加载场景…</div>

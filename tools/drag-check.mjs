@@ -31,6 +31,11 @@ try {
     return { x: Math.round((c.x + 1) * 640), y: Math.round((1 - c.y) * 360) };
   });
   await new Promise(r => setTimeout(r, 300));
+  const base = await page.evaluate(() => ({
+    stats: window.__dbg.stats(),
+    overlay: window.__dbg.overlay(),
+    caps: window.__dbg.describe().capabilities,
+  }));
 
   /* 壳体固定：点墙面不能选中任何东西 */
   await page.mouse.click(80, 80);
@@ -50,8 +55,19 @@ try {
   assert.ok(ui.card.text.includes('三人沙发'), `卡片里没有物件名：${ui.card.text}`);
   assert.ok(ui.card.text.includes('圈绒'), `卡片里没有材质信息：${ui.card.text}`);
   assert.ok(ui.card.text.includes('可拖动'), '卡片里没有可拖动状态');
-  assert.equal(ui.frame.visible, true, '选中后没有出现高亮选框');
-  assert.ok(ui.frame.w > 40 && ui.frame.h > 20, `选框太小：${ui.frame.w}×${ui.frame.h}`);
+  /* 高亮是三维角标，挂在库的 overlay 组上 */
+  assert.equal(ui.frame.visible, true, '选中后没有出现高亮');
+  assert.ok(ui.frame.w > 40 && ui.frame.h > 20, `高亮投影范围太小：${ui.frame.w}×${ui.frame.h}`);
+  const selOverlay = await page.evaluate(() => window.__dbg.overlay());
+  assert.equal(selOverlay.children, 1, `overlay 里的对象数不对：${selOverlay.children}`);
+  assert.equal(selOverlay.visible, true, 'overlay 里的线框没有显示');
+  assert.equal(selOverlay.meshes, base.overlay.meshes, '加高亮后 stats.meshes 变了（角标不该进场景统计）');
+  assert.ok(selOverlay.drawCalls >= base.overlay.drawCalls + 1,
+    `高亮没有产生额外 draw call：${base.overlay.drawCalls}→${selOverlay.drawCalls}`);
+  assert.ok(selOverlay.drawCalls <= base.overlay.drawCalls + 2,
+    `高亮 draw call 超预算：+${selOverlay.drawCalls - base.overlay.drawCalls}`);
+  assert.equal(base.caps.overlay, 1, 'describe() 没有上报 overlay 能力');
+  assert.equal(base.caps.selection, 0, 'describe() 把 selection 报成了已实现（库并不做选中）');
 
   const before = await page.evaluate(() => window.__dbg.stats());
   const posBefore = ui.card.pos;
@@ -79,12 +95,19 @@ try {
   /* 点空白取消选中：卡片与选框都要收掉 */
   await page.mouse.click(1230, 690);
   await new Promise(r => setTimeout(r, 150));
-  const cleared = await page.evaluate(() => ({ sel: window.__dbg.selected(), card: window.__dbg.card(), frame: window.__dbg.frame() }));
+  const cleared = await page.evaluate(() => ({
+    sel: window.__dbg.selected(), card: window.__dbg.card(),
+    frame: window.__dbg.frame(), overlay: window.__dbg.overlay(),
+  }));
   assert.equal(cleared.sel, null, '点空白没有取消选中');
   assert.equal(cleared.card.visible, false, '取消选中后卡片没有隐藏');
-  assert.equal(cleared.frame.visible, false, '取消选中后选框没有隐藏');
+  assert.equal(cleared.frame.visible, false, '取消选中后高亮没有隐藏');
+  assert.equal(cleared.overlay.visible, false, '取消选中后 overlay 里的线框还在渲染');
+  assert.equal(cleared.overlay.drawCalls, base.overlay.drawCalls,
+    `取消选中后 draw call 没有回落：${cleared.overlay.drawCalls} vs ${base.overlay.drawCalls}`);
 
   console.log(`[drag] ok  rebuild ${before.rebuilds}→${after.stats.rebuilds}  draw ${after.stats.drawCalls}  at ${pt.x},${pt.y}`);
+  console.log(`[overlay] ok  draw ${base.overlay.drawCalls}→${selOverlay.drawCalls}→${cleared.overlay.drawCalls}  meshes ${selOverlay.meshes}`);
   console.log(`[select] ok  ${ui.card.text}`);
 } finally {
   await browser.close();
