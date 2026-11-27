@@ -63,7 +63,12 @@ node tools/compare.mjs .cache/ref/overview.png .cache/lib/overview.png --out .ca
   拖滑杆不重建、不重编译。它是"整件"粒度（一个实例只有一份值），多槽会统一成同一个值；
   有程序化基底的件不开放粗糙度（基底自己写 `roughnessFactor`，覆盖无效）。「还原」把第一次改动前
   记下的原值再覆盖回去 —— 库没有"撤销覆盖"，属性清不掉
-  左侧是可折叠的**场景级渲染参数**面板，内容由 `renderer.describe()` 生成（`npm run material:check` 断言面板项数与 schema 一致、换材质不重建）
+  左侧是可折叠的**场景级渲染参数**面板，内容由 `renderer.describe()` 生成（`npm run material:check` 断言面板项数与 schema 一致、换材质不重建）。
+  19 项分两段：「即时生效」走 uniform，「需要重建 pass」松手才提交；`MSAA`、`阴影贴图上限` 这类"几选一"用下拉
+  （滑杆会拖出 1536 这种不在 2 的幂上的值，库还得回头 snap）。
+  **`?q=low` 是一档降档演示**：`setQuality({ dprCap:1, aoScale:.35, shadowSize:1024, shadowUpdateHz:15, msaa:0 })` —— 库只暴露能省什么，换不换由调用者按实测决定
+- ✅ **帧时间**：HUD 第三行是 `帧 p50 / p95（库内 …）`。前者是 **raf 间隔**（端到端，验收看这个），
+  后者是 `renderer.stats.frame.p95`（库自己的提交耗时，不含 vsync 与 GPU 完成 —— 库没有 raf，不假装有）
   地板/墙/窗/门洞是有厚度的固定壳体，不参与拾取；调用者拾取，库只收 `setTransforms`，`npm run drag:check` 断言重建计数不变、卡片跟随更新、**拖动后拾取盒跟着走**（代理不在场景图里，得自己 `updateMatrixWorld`）
 - ✅ **实例化通道**：同几何 + 同套材质的家具并成一个 `InstancedMesh`（HUD 里能看到"物件 33 → mesh 17"），
   拖动只写对应那一行矩阵；`patch` 只改一件时库会把该件从组里摘出来，不会污染同组其他件

@@ -19,7 +19,8 @@
     "diff": "node tools/compare.mjs",
     "dev": "vite",
     "preview": "vite preview",
-    "material:check": "node tools/material-check.mjs"
+    "material:check": "node tools/material-check.mjs",
+    "perf:check": "node tools/perf-check.mjs"
   },
   "devDependencies": {
     "pngjs": "^7.0.0",

@@ -283,6 +283,20 @@ for (const p of ir.items) {
 }
 
 const renderer = new HomeRenderer(canvas);
+
+/* 降档演示：`?q=low` 打开一组"最省又最不伤观感"的参数。
+   这不是库自动降的档 —— 库只暴露能省什么，换不换由调用者按实测决定。 */
+const LOW_Q = new URLSearchParams(location.search).get('q') === 'low';
+if (LOW_Q) {
+  renderer.setQuality({
+    dprCap: 1,          // 高分屏上这是填充率的第一杀手
+    aoScale: 0.35,      // AO 半分辨率 → 三分之一
+    shadowSize: 1024,   // 影子本来就软，1024 够
+    shadowUpdateHz: 15, // 影子不必跟着每一帧重算
+    msaa: 0,
+  });
+}
+
 const warnings = renderer.setScene(ir);
 const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 200);
 camera.position.set(9, 6.2, 10);
@@ -509,7 +523,11 @@ document.getElementById('panelHead').addEventListener('click', () => {
 });
 
 const caps = renderer.describe();
-const renderParams = caps.params.filter((p) => p.scope === 'render' && p.type !== 'enum');
+/* 只按"即时生效 / 需要重建"分两段：schema 的顺序是语义顺序（管线→画质→材质），
+   直接渲染会在中间插出第二个"即时生效"标题。sort 是稳定的，段内顺序不动。 */
+const renderParams = caps.params
+  .filter((p) => p.scope === 'render' && p.type !== 'enum')
+  .sort((a, b) => (a.affects === 'uniform' ? 0 : 1) - (b.affects === 'uniform' ? 0 : 1));
 const paramState = Object.fromEntries(renderParams.map(
   (p) => [p.key, Array.isArray(p.def) ? [...p.def] : p.def],
 ));
@@ -530,11 +548,19 @@ const refreshDeps = () => {
   }
 };
 
+/* 面板项分两类：管线（setPipeline）与画质（setQuality）。
+   两边都有校验，页面不替库决定 clamp —— 传原值、让库告警。 */
 const applyParam = (p, value) => {
   paramState[p.key] = value;
-  renderer.setPipeline({ [p.key.replace(/^pipeline\./, '')]: value });
+  const key = p.key.replace(/^(pipeline|quality)\./, '');
+  if (p.key.startsWith('quality.')) renderer.setQuality({ [key]: value });
+  else renderer.setPipeline({ [key]: value });
   refreshDeps();
 };
+
+/* `type:'int'` 且给了 options 的项是"几选一"（MSAA、阴影贴图边长），
+   用下拉而不是滑杆：滑杆会产生 1536 这种不在 2 的幂上的值，库还得回头 snap。 */
+const isSelect = (p) => p.type === 'int' && Array.isArray(p.options) && p.options.length > 0;
 
 let lastGroup = '';
 for (const p of renderParams) {
@@ -564,6 +590,13 @@ for (const p of renderParams) {
         applyParam(p, inputs.map((x) => Number(x.value)));
       });
     });
+  } else if (isSelect(p)) {
+    row.className = 'row';
+    row.innerHTML = `<span title="${p.label}">${p.label}</span><select>${p.options
+      .map((o) => `<option value="${o}"${String(paramState[p.key]) === o ? ' selected' : ''}>${o}</option>`)
+      .join('')}</select><span class="val"></span>`;
+    const sel = row.querySelector('select');
+    sel.addEventListener('change', () => applyParam(p, Number(sel.value)));
   } else {
     row.className = 'row';
     row.innerHTML = `<span title="${p.label}">${p.label}</span><input type="range" min="${p.min ?? 0}" `
@@ -1242,9 +1275,34 @@ const endPointer = (e) => {
 canvas.addEventListener('pointerup', endPointer, true);
 canvas.addEventListener('pointercancel', endPointer, true);
 
+/* 端到端帧时间：`renderer.stats.frame` 只量库自己那一段（JS 提交，不含 vsync 与
+   GPU 真正画完），而验收要的 p95 ≤ 16.7ms 是"两次 raf 的间隔"。这里自己量一份。
+   窗口 120 帧，超过 250ms 的间隔（切标签页、断点）不算数。 */
+const FT_N = 120;
+const ftMs = new Float32Array(FT_N);
+let ftAt = 0;
+let ftCount = 0;
+let ftPrev = performance.now();
+const ftPct = (q) => {
+  const n = ftCount;
+  if (!n) return 0;
+  const a = Array.from(ftMs.subarray(0, n)).sort((x, y) => x - y);
+  return a[Math.min(n - 1, Math.max(0, Math.round(q * (n - 1))))];
+};
+const ftPush = (gap) => {
+  if (!(gap > 0) || gap > 250) return;
+  ftMs[ftAt] = gap;
+  ftAt = (ftAt + 1) % FT_N;
+  ftCount = Math.min(ftCount + 1, FT_N);
+};
+const ftReset = () => { ftAt = 0; ftCount = 0; };
+
 let frames = 0;
 const clock = new THREE.Clock();
 const loop = () => {
+  const now = performance.now();
+  ftPush(now - ftPrev);
+  ftPrev = now;
   controls.update();
   renderer.render(clock.getDelta());
   updateSelectionUi();
@@ -1252,6 +1310,8 @@ const loop = () => {
     const s = renderer.stats;
     hud.textContent = `客厅 + 书房 · 物件 ${s.items} → mesh ${s.meshes}（实例组 ${s.groups}，${s.instances} 件）· 材质 ${s.materials} · draw ${s.drawCalls}\n`
       + `三角 ${s.triangles} · 重建 ${s.rebuilds} · 告警 ${warnings.length}\n`
+      + `帧 p50 ${ftPct(0.5).toFixed(1)}ms · p95 ${ftPct(0.95).toFixed(1)}ms`
+      + `（库内 ${s.frame.p95.toFixed(2)}ms / ${s.frame.samples} 帧）\n`
       + `选中 ${selectedId ? (labels.get(selectedId) ?? selectedId) : '无'} · ${
         drag ? '拖动中' : '点击选中，再次按住可拖动'}`;
   }
@@ -1317,4 +1377,13 @@ window.__dbg = {
     rebuilds: renderer.stats.rebuilds,
   }),
   describe: () => renderer.describe(),
+  quality: () => renderer.quality,
+  setQuality: (p) => renderer.setQuality(p),
+  frameTimes: () => {
+    const n = ftCount;
+    const arr = Array.from(ftMs.subarray(0, n)).sort((a, b) => a - b);
+    const at = (q) => (n ? arr[Math.min(n - 1, Math.round(q * (n - 1)))] : 0);
+    return { samples: n, p50: at(0.5), p95: at(0.95), max: n ? arr[n - 1] : 0, lib: renderer.stats.frame };
+  },
+  resetFrameTimes: () => ftReset(),
 };
