@@ -91,6 +91,58 @@ try {
   console.log(`[perf] low raf p95 ${low.ft.p95.toFixed(1)}ms`
     + ` · draw ${base.draws.min}~${base.draws.max} → ${low.draws.min}~${low.draws.max}`
     + ` · 库内 p95 ${base.ft.lib.p95.toFixed(2)} → ${low.ft.lib.p95.toFixed(2)}ms`);
+
+  /* ── 统计开关（M4-5）：enabled=false → segments null + frame 归零 + 窗口清空；重开恢复 ── */
+  {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(URL, { waitUntil: 'load', timeout: 120000 });
+    await page.waitForFunction(() => window.__dbg?.objects?.length > 0, { timeout: 90000 });
+    await new Promise((r) => setTimeout(r, 1000));   // 先攒一批样本
+
+    const off = await page.evaluate(async () => {
+      const d = window.__dbg;
+      d.setStats({ enabled: false });
+      await new Promise((r) => setTimeout(r, 300));   // 跑几帧确认没有新样本
+      return {
+        seg: d.frameSeg(),
+        frame: d.stats().frame,
+        statsStillAlive: typeof d.stats().rebuilds === 'number',
+      };
+    });
+    assert.deepEqual(errors, [], `页面报错：${errors.join(' | ')}`);
+    assert.equal(off.seg, null, '关掉统计后 stats.segments 必须是 null');
+    assert.equal(off.frame.samples, 0, '关掉统计后 stats.frame 必须归零');
+    assert.ok(off.statsStillAlive, '统计关掉不影响 stats 其余字段');
+
+    const back = await page.evaluate(async () => {
+      const d = window.__dbg;
+      d.setStats({ enabled: true, gpu: true });
+      await new Promise((r) => setTimeout(r, 500));
+      return { seg: d.frameSeg(), frameSamples: d.stats().frame.samples };
+    });
+    assert.ok(back.seg, '重新打开后 segments 要恢复');
+    assert.ok(back.frameSamples > 0, '重新打开后 frame 从零开始积累');
+    assert.ok(Object.values(back.seg.passes).some((p) => p.cpu.samples > 0), '重开后各段开始进样本');
+
+    const gpuOff = await page.evaluate(async () => {
+      const d = window.__dbg;
+      d.setStats({ gpu: false });
+      await new Promise((r) => setTimeout(r, 300));
+      const seg = d.frameSeg();
+      return {
+        gpuBit: seg?.gpu,
+        gpuNull: seg ? Object.values(seg.passes).every((p) => p.gpu === null) : false,
+        cpuAlive: seg ? Object.values(seg.passes).some((p) => p.cpu.samples > 0) : false,
+      };
+    });
+    assert.equal(gpuOff.gpuBit, false, 'gpu=false 后快照 gpu 位翻 false');
+    assert.ok(gpuOff.gpuNull, 'gpu=false 后所有 GPU 列为 null');
+    assert.ok(gpuOff.cpuAlive, 'gpu=false 不影响 CPU 分段');
+    await page.close();
+    console.log('[perf] ok  统计开关：关→null/归零，开→恢复，gpu=false 只停查询');
+  }
 } finally {
   await browser.close();
 }

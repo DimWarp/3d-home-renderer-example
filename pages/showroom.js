@@ -985,14 +985,17 @@ const SEG_NAMES = {
 };
 const perfSect = document.createElement('div');
 perfSect.innerHTML = `
-  <div class="pgrp">性能分段（提交 / GPU）</div>
+  <div class="pgrp">性能分段（提交 / GPU）<span class="ptg">
+    <label title="关掉后库停止全部计时（stats.frame 归零、segments 为 null）"><input type="checkbox" id="statOn" checked>统计</label>
+    <label title="只关 GPU 计时查询（驱动开销归零），CPU 分段照常"><input type="checkbox" id="statGpu" checked>GPU</label>
+  </span></div>
   <div id="perfRows"></div>
   <div class="empty">分段之和 = 库内提交；与 raf 间隔的差 = GPU + vsync + 页面代码</div>`;
 panelBody.appendChild(perfSect);
 const perfRowsEl = perfSect.querySelector('#perfRows');
 const updatePerfPanel = () => {
   const seg = renderer.stats.segments;
-  if (!seg) { perfRowsEl.textContent = '尚无数据'; return; }
+  if (!seg) { perfRowsEl.textContent = '统计已关闭（renderer.setStats）'; return; }
   const sum = Object.values(seg.passes).reduce((s2, p) => s2 + Math.max(0, p.cpu.p50), 0) || 1;
   const fmt = (w) => (w && w.samples ? `${w.p50.toFixed(2)}/${w.p95.toFixed(2)}` : '—');
   let html = '';
@@ -1008,6 +1011,14 @@ const updatePerfPanel = () => {
   perfRowsEl.innerHTML = html;
 };
 updatePerfPanel();
+
+/* 统计开关：enabled 关全套、gpu 只关查询。走库的 setStats —— 管线重建后仍生效 */
+for (const [id, key] of [['statOn', 'enabled'], ['statGpu', 'gpu']]) {
+  perfSect.querySelector(`#${id}`).addEventListener('change', (e) => {
+    renderer.setStats({ [key]: e.target.checked });
+    updatePerfPanel();
+  });
+}
 
 /* ── 右侧卡片：物件信息 + 每个材质槽的选材质与调参 ─────────────────────
  *
@@ -1955,6 +1966,7 @@ window.__dbg = {
     w: lastBox?.w ?? 0, h: lastBox?.h ?? 0, x: lastBox?.x ?? 0, y: lastBox?.y ?? 0,
   }),
   frameSeg: () => renderer.stats.segments,
+  setStats: (opts) => renderer.setStats(opts),
   overlay: () => ({
     children: renderer.overlay.children.length,
     visible: selRoot.visible,
