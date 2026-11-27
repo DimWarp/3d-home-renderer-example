@@ -32,8 +32,17 @@ try {
   });
   await new Promise(r => setTimeout(r, 300));
 
+  /* 第一次点击只选中，不应产生拖动 */
+  await page.mouse.click(pt.x, pt.y);
+  await new Promise(r => setTimeout(r, 120));
+  const selected = await page.evaluate(() => window.__dbg.selected());
+  assert.equal(selected, 'sofa', '第一次点击没有选中沙发');
+  assert.equal(await page.evaluate(() => window.__dbg.drag()), false, '第一次点击就进入了拖动');
+
   const before = await page.evaluate(() => window.__dbg.stats());
   await page.screenshot({ path: '.cache/drag-before.png' });
+
+  /* 第二次按住已选中的物件，才进入拖动 */
   await page.mouse.move(pt.x, pt.y);
   await page.mouse.down();
   await page.mouse.move(pt.x + 80, pt.y + 20, { steps: 10 });
@@ -43,7 +52,7 @@ try {
   await page.screenshot({ path: '.cache/drag-after.png' });
 
   assert.deepEqual(errors, [], `页面错误：${errors.join('; ')}`);
-  assert.equal(during.drag, true, 'pointerdown 没有命中沙发');
+  assert.equal(during.drag, true, '第二次 pointerdown 没有进入拖动');
   assert.equal(after.drag, false, 'pointerup 没有结束拖动');
   assert.equal(during.stats.rebuilds, before.rebuilds, '拖动中发生了场景重建');
   assert.equal(after.stats.rebuilds, before.rebuilds, '拖动结束后发生了场景重建');

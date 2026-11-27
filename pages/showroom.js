@@ -231,10 +231,15 @@ const resize = () => {
 resize();
 addEventListener('resize', resize);
 
-/* ── 物件拖动：调用者拾取，库只收矩阵 ───────────────────────────── */
+/* ── 物件拖动：先点选，再按住已选中的物件拖 ─────────────────────
+   交互属于调用者：库不做 pick，也不保存选中态。
+   第一次点击只把 id 设为选中；第二次在同一个物件上按下才进入拖动。
+   点空白处取消选中。 */
 const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
+let selectedId = null;
 let drag = null;
+let pointerMode = null;      // 'select' | 'drag'
 
 const setRay = (e) => {
   const r = canvas.getBoundingClientRect();
@@ -246,8 +251,24 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   setRay(e);
   const hit = raycaster.intersectObjects(pickables, false)[0];
-  if (!hit) return;
+  if (!hit) {
+    selectedId = null;
+    pointerMode = null;
+    return;
+  }
+
   const proxy = hit.object;
+  /* 先选中：这一次按下不拖 */
+  if (selectedId !== proxy.name) {
+    selectedId = proxy.name;
+    pointerMode = 'select';
+    drag = null;
+    controls.enabled = false;
+    canvas.setPointerCapture(e.pointerId);
+    return;
+  }
+
+  /* 已选中：这才开始拖动 */
   const startMatrix = proxy.matrix.clone();
   const y = new THREE.Vector3().setFromMatrixPosition(startMatrix).y;
   const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -y);
@@ -255,6 +276,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (!raycaster.ray.intersectPlane(plane, startPoint)) return;
 
   drag = { id: proxy.name, proxy, startMatrix, startPoint, plane };
+  pointerMode = 'drag';
   renderer.beginInteractive();
   controls.enabled = false;
   canvas.setPointerCapture(e.pointerId);
@@ -272,15 +294,16 @@ canvas.addEventListener('pointermove', (e) => {
   renderer.setTransforms([{ id: drag.id, matrix: m.toArray() }]);
 }, true);
 
-const endDrag = (e) => {
-  if (!drag) return;
-  renderer.endInteractive();
+const endPointer = (e) => {
+  if (!pointerMode) return;
+  if (drag) renderer.endInteractive();
   controls.enabled = true;
   if (e?.pointerId != null && canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
   drag = null;
+  pointerMode = null;
 };
-canvas.addEventListener('pointerup', endDrag, true);
-canvas.addEventListener('pointercancel', endDrag, true);
+canvas.addEventListener('pointerup', endPointer, true);
+canvas.addEventListener('pointercancel', endPointer, true);
 
 let frames = 0;
 const clock = new THREE.Clock();
@@ -290,8 +313,8 @@ const loop = () => {
   if (++frames % 20 === 0) {
     const s = renderer.stats;
     hud.textContent = `客厅 + 书房 · meshes ${s.meshes} · 材质 ${s.materials} · 灯 ${s.lights} · draw ${s.drawCalls}\n`
-      + `三角 ${s.triangles} · 重建 ${s.rebuilds} · 告警 ${warnings.length}`
-      + (drag ? ' · 拖动中' : '');
+      + `三角 ${s.triangles} · 重建 ${s.rebuilds} · 告警 ${warnings.length}\n`
+      + `选中 ${selectedId ?? '无'} · ${drag ? '拖动中' : '点击选中，再次按住可拖动'}`;
   }
   requestAnimationFrame(loop);
 };
@@ -306,5 +329,6 @@ window.__dbg = {
   warnings,
   stats: () => renderer.stats,
   drag: () => Boolean(drag),
+  selected: () => selectedId,
   renderer: null,
 };
