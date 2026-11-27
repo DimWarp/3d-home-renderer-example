@@ -42,6 +42,28 @@ node tools/compare.mjs .cache/ref/overview.png .cache/lib/overview.png --out .ca
 
 需要本机有 Chrome 或 Edge；要指定别的：`BROWSER_PATH=/path/to/chrome`。
 
+## 场景编辑器（showroom 页）
+
+场景与模型**都是仓库文件**：`scenes/showroom.json` + `assets/` 下的 GLB。
+场景里模型只写**相对 `assets/` 的路径**（`furniture/sofa.glb`），不写磁盘绝对路径、也不写 blob: URL
+—— assets 提交进仓库后，别人 clone 下来直接能跑，模型不会缺。
+
+编辑入口在左面板顶部「场景文件」块（`npm run dev` 下才有写接口）：
+
+| 操作 | 做什么 |
+|---|---|
+| **导入 GLB** | 选本机 `.glb` → dev server 写进 `assets/imported/`（或下拉选的子目录）→ 场景里新增一件（落在相机目标点），自动选中。场景里新增的是相对路径条目 |
+| **保存场景**（Ctrl/Cmd+S） | 把当前编辑写回 `scenes/showroom.json`：2 空格缩进、带行尾换行，直接进 git diff |
+| 静态预览（无写接口） | 降级：保存=下载 JSON 手动替换；导入=提示手动把文件放进对应目录 |
+
+会被保存下来的编辑：拖动（只写 pos，手工写的 `rot`/`scale` 原样保留）、槽位材质
+（内建基底写成具名条目 `<item>-s<slot>`）、整件覆盖（`items[].overrides`）、
+文件材质的颜色/粗糙度乘数（`glb[id].slotTint`，只存乘数 —— 贴图 id 是每次装配现场发的号，不能进 JSON）。
+保存是**幂等**的：什么都不改再存一次，字节不变（`npm run editor:check` 断言，
+它还会把"导入→保存→重载→新物件还在"整条链走一遍，结束时自动恢复仓库文件）。
+
+注意：保存以**页面运行时状态**为准。手改了场景文件之后刷新页面再编辑，才是同一份真相。
+
 ## 验收方式：人审为主，数值为辅
 
 **不做像素基线门槛**（原因见 [`docs/design.md`](docs/design.md) §8）。视觉类验收由我出「并排两图 + 一句看什么」，你判断；数值类（draw call、program、内存、重建次数）走脚本断言。
@@ -103,7 +125,7 @@ pages/     四个页面（一页一用例）
 scenes/    IR 数据（M1-3 起）
 baseline/  views.json（机位契约）；*.png 为临时基线，不入库
 legacy/    冻结的参考场景 + sha256 指纹
-tools/     capture / compare / verify（可选严格模式）/ freeze-scene
+tools/     capture / compare / verify / freeze-scene / editor-check / vite-editor-fs（编辑器落盘接口）
 docs/      coverage.md（覆盖矩阵）/ design.md（怎么拍、怎么判）
 ```
 

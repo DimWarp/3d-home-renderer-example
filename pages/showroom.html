@@ -39,6 +39,20 @@
   #panelBody input[type=number]{width:100%;box-sizing:border-box;background:#111722;
     border:1px solid #33405a;border-radius:4px;color:#e8ecf4;padding:1px 3px;font-size:11px}
   #panelBody .grp{margin:9px 0 2px;font-size:10px;color:#6f7d92;letter-spacing:.6px}
+  /* 场景文件块：导入 GLB / 保存回本地 */
+  #panelBody .ed{margin:2px 0 6px}
+  #panelBody .edgrp{margin:2px 0 4px;font-size:10px;color:#6f7d92;letter-spacing:.6px}
+  #panelBody .edrow{display:flex;align-items:center;gap:6px;margin:5px 0}
+  #panelBody .edrow select{flex:1;min-width:0;box-sizing:border-box;background:#111722;
+    border:1px solid #33405a;border-radius:4px;color:#dbe3f0;font-size:10.5px;padding:2px 3px}
+  #panelBody .edbtn{flex:0 0 auto;padding:3px 8px;background:#18202d;border:1px solid #33405a;
+    border-radius:4px;color:#9fb0c6;font:11px/1.4 inherit;cursor:pointer}
+  #panelBody .edbtn:hover{color:#dbe3f0;border-color:#465a7a}
+  #edStatus{flex:1;min-width:0;font-size:10px;color:#7d8ba0;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  #edStatus[data-kind=ok]{color:#79b98a}
+  #edStatus[data-kind=warn]{color:#c9a44e}
+  #edStatus[data-kind=err]{color:#d97b7b}
 
   /* ── 右侧：物件信息 + 材质槽 ── */
   #card{position:fixed;right:16px;top:16px;width:288px;z-index:7;

@@ -70,24 +70,47 @@ function matrixOf(p) {
  */
 const loader = new GLTFLoader();
 
-/* GLB 自带的贴图：登记成 `ir.textures` 的 id，交给库托管（所有权随之移交，
-   换场景就由库释放）。GLTFLoader 已经把色彩空间/包裹设对了，所以这里只给
-   `source` —— 一个属性都不覆盖。 */
-const textures = {};
-const texIdByTexture = new Map();
-const texId = (t) => {
-  if (!t) return null;
-  let id = texIdByTexture.get(t);
-  if (!id) {
-    id = `tex-${texIdByTexture.size}`;
-    texIdByTexture.set(t, id);
-    textures[id] = { source: t };
-  }
-  return id;
-};
+/**
+ * 一次装配用一套贴图 id。
+ *
+ * 为什么不放全局：`setScene` 是**所有权移交**，换场景时库会把旧 `Texture` 全部释放；
+ * 重新装配必须重新解析 GLB、重新发号，否则会拿着已释放的贴图去 `setScene`（黑图）。
+ */
+function makeTexIds() {
+  const map = new Map();
+  const textures = {};
+  return {
+    textures,
+    texId(t) {
+      if (!t) return null;
+      let id = map.get(t);
+      if (!id) {
+        id = `tex-${map.size}`;
+        map.set(t, id);
+        textures[id] = { source: t };
+      }
+      return id;
+    },
+  };
+}
 
-async function loadGlb(desc) {
-  const gltf = await loader.loadAsync(`../assets/${desc.file}`);
+/**
+ * `assets/` 下的相对路径（场景文件里就存这个），解析成页面能取到的 URL。
+ *
+ * 场景 JSON 里 **只写相对路径**（`furniture/sofa.glb`），不写磁盘绝对路径、也不写 blob: URL ——
+ * 这样把 assets/ 提交进仓库之后，别人 clone 下来直接能跑，模型不会缺。
+ * 也接受写成 `assets/xxx.glb` 的旧格式，前缀会被剥掉。
+ */
+const ASSET_ROOT = '../assets/';
+const assetRel = (file) => String(file ?? '').trim().replace(/\\/g, '/')
+  .replace(/^(\.\.?\/)+/, '')
+  .replace(/^\/+/, '')
+  .replace(/^assets\//i, '')
+  .replace(/^\/+/, '');
+const assetUrl = (file) => new URL(ASSET_ROOT + assetRel(file), location.href).href;
+
+async function loadGlb(desc, texId) {
+  const gltf = await loader.loadAsync(assetUrl(desc.file));
   gltf.scene.updateMatrixWorld(true);
 
   const parts = [];
@@ -201,88 +224,165 @@ async function loadGlb(desc) {
   };
 }
 
-/* ── 组装 IR ──────────────────────────────────────── */
-
-const assets = {};
-for (const [id, d] of Object.entries(spec.shapes)) {
-  const g = makeShape(d);
-  assets[id] = { geometry: g, bounds: boundsOf(g), slots: 1, uvMeters: d.uvMeters ?? [1, 1] };
-}
-for (const [id, d] of Object.entries(spec.glb)) {
-  hud.textContent = `加载素材 ${d.file}…`;
-  assets[id] = await loadGlb(d);
-}
-
-/* GLB 的"文件"材质也登记成 IR 材质：这样物件能像引用内建材质一样引用它，
-   一个 `materials: ['file']` 就表示"这个物件的每个槽都用 GLB 原材质"。 */
-const materials = { ...spec.materials };
-const fileMaterialIds = new Set();
-for (const [aid, a] of Object.entries(assets)) {
-  (a.fileMats ?? []).forEach((fm, i) => {
-    if (!fm) return;
-    const id = `file-${aid}-${i}`;
-    materials[id] = fm;
-    fileMaterialIds.add(id);
-  });
-}
-const isFileAlias = (v) => v === 'file';
-
-const ir = {
-  version: 1,
-  units: 'm',
-  up: 'y',
-  assets,
-  materials,
-  textures,
-  items: spec.items.map((p) => {
-    const slots = assets[p.asset]?.slots ?? 1;
-    const slotMats = Array.from({ length: slots }, (_, i) => {
-      const list = p.materials ?? [];
-      const v = list.length ? list[Math.min(i, list.length - 1)] : null;
-      return isFileAlias(v) ? `file-${p.asset}-${i}` : v;
-    });
-    return {
-      id: p.id,
-      asset: p.asset,
-      matrix: matrixOf(p),
-      materials: slotMats,
-      fixed: p.fixed === true,
-      renderState: p.renderState ?? {},
-    };
-  }),
-  lights: spec.lights,
-  env: spec.env,
-  atmosphere: spec.atmosphere,
-};
-
-/* ── 渲染 ─────────────────────────────────────────── */
-
-/* 拾取代理：库不做 pick，调用者自己拿 IR 的 bounds + matrix 建隐形盒。
-   拖的是代理，最终只把新矩阵写回库，不把代理加进库场景。 */
-const pickables = [];
-const proxies = new Map();
-for (const p of ir.items) {
-  /* 壳体固定：地板、墙、窗、门洞不参与拾取，也不允许拖动。
-     拾取代理只给可移动家具建。 */
-  if (p.fixed) continue;
-  const a = assets[p.asset];
-  const b = a?.bounds;
-  if (!b) continue;
-  const w = Math.max(0.01, b[1][0] - b[0][0]);
-  const h = Math.max(0.01, b[1][1] - b[0][1]);
-  const d = Math.max(0.01, b[1][2] - b[0][2]);
-  const g = new THREE.BoxGeometry(w, h, d);
-  g.translate((b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2, (b[0][2] + b[1][2]) / 2);
-  const proxy = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
-  proxy.name = p.id;
-  proxy.matrixAutoUpdate = false;
-  proxy.matrix.fromArray(p.matrix);
-  proxy.updateMatrixWorld(true);
-  pickables.push(proxy);
-  proxies.set(p.id, proxy);
-}
+/* ── 场景装配：spec(JSON) → 资产 → IR → 库 ─────────────────────────────
+ *
+ * 这一段是**可以反复执行**的：导入 GLB、或改完场景文件重新载入时，整条链重来一遍。
+ *
+ * 为什么必须重载而不能"往旧场景里加一件"：`setScene` 是所有权移交 —— 几何与贴图交给库，
+ * 换场景就由库释放。旧的 BufferGeometry / Texture 不能第二次交给库（会黑图），
+ * 所以重新装配 = 重新解析 GLB + 重新发贴图号，再把整份 IR 交上去。
+ * 代价是几百毫秒；收益是"导入一件家具"不需要任何增量 API，也不会有半新半旧的状态。
+ */
 
 const renderer = new HomeRenderer(canvas);
+
+let assets = {};
+let materials = {};
+let textures = {};
+let ir = { items: [] };
+let pickables = [];
+let proxies = new Map();
+let itemsById = new Map();
+let labels = new Map();
+let warnings = [];
+let fileMaterialIds = new Set();
+/** 装配完成后由界面层接一段（清选中、清缓存）；装配本身不认识 UI */
+let onSceneReloaded = null;
+
+const isFileAlias = (v) => v === 'file';
+
+/** 拾取代理：库不做 pick，调用者自己拿 IR 的 bounds + matrix 建隐形盒。
+    拖的是代理，最终只把新矩阵写回库，不把代理加进库场景。 */
+function buildProxies(nextIr, nextAssets) {
+  const nextPickables = [];
+  const nextProxies = new Map();
+  for (const p of nextIr.items) {
+    /* 壳体固定：地板、墙、窗、门洞不参与拾取，也不允许拖动。
+       拾取代理只给可移动家具建。 */
+    if (p.fixed) continue;
+    const a = nextAssets[p.asset];
+    const b = a?.bounds;
+    if (!b) continue;
+    const w = Math.max(0.01, b[1][0] - b[0][0]);
+    const h = Math.max(0.01, b[1][1] - b[0][1]);
+    const d = Math.max(0.01, b[1][2] - b[0][2]);
+    const g = new THREE.BoxGeometry(w, h, d);
+    g.translate((b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2, (b[0][2] + b[1][2]) / 2);
+    const proxy = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+    proxy.name = p.id;
+    proxy.matrixAutoUpdate = false;
+    proxy.matrix.fromArray(p.matrix);
+    proxy.updateMatrixWorld(true);
+    nextPickables.push(proxy);
+    nextProxies.set(p.id, proxy);
+  }
+  return { pickables: nextPickables, proxies: nextProxies };
+}
+
+/** 场景文件里的整件覆盖（example 自己的扩展字段，不是库的概念）接回库 */
+function applyOverridesFromSpec() {
+  const list = [];
+  for (const p of spec.items) {
+    if (p.overrides) list.push({ id: p.id, params: p.overrides });
+  }
+  if (list.length) renderer.setOverrides(list);
+}
+
+async function buildFromSpec() {
+  const nextAssets = {};
+  for (const [id, d] of Object.entries(spec.shapes)) {
+    const g = makeShape(d);
+    nextAssets[id] = { geometry: g, bounds: boundsOf(g), slots: 1, uvMeters: d.uvMeters ?? [1, 1] };
+  }
+
+  const texIds = makeTexIds();
+  for (const [id, d] of Object.entries(spec.glb)) {
+    hud.textContent = `加载素材 ${d.file}…`;
+    nextAssets[id] = await loadGlb(d, texIds.texId);
+  }
+
+  /* GLB 的"文件"材质也登记成 IR 材质：这样物件能像引用内建材质一样引用它，
+     一个 `materials: ['file']` 就表示"这个物件的每个槽都用 GLB 原材质"。
+     文件材质的编辑（颜色/粗糙度）只存**乘数**在 `spec.glb[id].slotTint` 里 ——
+     贴图 id 是每次装配现场发的号，存进 JSON 下次就对不上了。 */
+  const nextMaterials = { ...spec.materials };
+  const nextFileIds = new Set();
+  for (const [aid, a] of Object.entries(nextAssets)) {
+    (a.fileMats ?? []).forEach((raw, i) => {
+      if (!raw) return;
+      let fm = raw;
+      const tint = spec.glb[aid]?.slotTint?.[i];
+      if (tint) {
+        fm = {
+          ...fm,
+          pbr: {
+            ...fm.pbr,
+            color: tint.color ?? fm.pbr.color,
+            roughness: typeof tint.roughness === 'number' ? tint.roughness : fm.pbr.roughness,
+          },
+        };
+      }
+      const id = `file-${aid}-${i}`;
+      nextMaterials[id] = fm;
+      nextFileIds.add(id);
+    });
+  }
+
+  const nextIr = {
+    version: 1,
+    units: 'm',
+    up: 'y',
+    assets: nextAssets,
+    materials: nextMaterials,
+    textures: texIds.textures,
+    items: spec.items.map((p) => {
+      const slots = nextAssets[p.asset]?.slots ?? 1;
+      const slotMats = Array.from({ length: slots }, (_, i) => {
+        const list = p.materials ?? [];
+        const v = list.length ? list[Math.min(i, list.length - 1)] : null;
+        return isFileAlias(v) ? `file-${p.asset}-${i}` : v;
+      });
+      return {
+        id: p.id,
+        asset: p.asset,
+        matrix: matrixOf(p),
+        materials: slotMats,
+        fixed: p.fixed === true,
+        renderState: p.renderState ?? {},
+      };
+    }),
+    lights: spec.lights,
+    env: spec.env,
+    atmosphere: spec.atmosphere,
+  };
+
+  const next = buildProxies(nextIr, nextAssets);
+
+  /* 旧的拾取代理是普通 Mesh，不归库管，得自己释放 */
+  for (const p of proxies.values()) {
+    p.geometry.dispose();
+    p.material.dispose();
+  }
+
+  assets = nextAssets;
+  materials = nextMaterials;
+  textures = texIds.textures;
+  ir = nextIr;
+  pickables = next.pickables;
+  proxies = next.proxies;
+  fileMaterialIds = nextFileIds;
+  itemsById = new Map(nextIr.items.map((it) => [it.id, it]));
+  labels = new Map(spec.items.map((it) => [it.id, it.label ?? it.id]));
+  warnings = renderer.setScene(nextIr);
+  applyOverridesFromSpec();
+}
+
+async function reloadScene() {
+  hud.textContent = '装配场景…';
+  await buildFromSpec();
+  onSceneReloaded?.();
+  hud.textContent = '就绪';
+}
 
 /* 降档演示：`?q=low` 打开一组"最省又最不伤观感"的参数。
    这不是库自动降的档 —— 库只暴露能省什么，换不换由调用者按实测决定。 */
@@ -297,7 +397,6 @@ if (LOW_Q) {
   });
 }
 
-const warnings = renderer.setScene(ir);
 const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 200);
 camera.position.set(9, 6.2, 10);
 const controls = new OrbitControls(camera, canvas);
@@ -505,8 +604,6 @@ const BASE_NAMES = {
   glass: '玻璃', pane: '玻璃',
 };
 
-const itemsById = new Map(ir.items.map((it) => [it.id, it]));
-const labels = new Map(spec.items.map((it) => [it.id, it.label ?? it.id]));
 
 let selectedId = null;
 let posEl = null;
@@ -621,6 +718,242 @@ for (const p of renderParams) {
 }
 refreshDeps();
 
+/* ── 场景文件：导入本地 GLB / 把编辑保存回本地 ─────────────────────────
+ *
+ * 这个页面是**开发期编辑器**：场景本身就是仓库里的 `scenes/showroom.json`，
+ * 模型是 `assets/` 下的文件。所以要能落回磁盘，否则改完就没了 ——
+ * 而且场景里只写**相对路径**（`furniture/sofa.glb`，相对 `assets/`），
+ * 绝不写磁盘绝对路径、也不写 blob: URL：assets 提交进仓库后，别人 clone 下来直接能跑。
+ *
+ * 落盘走 vite 开发服务器上的一小段中间件（`tools/vite-editor-fs.mjs`）：
+ *   POST /__editor/scene?path=scenes/showroom.json   校验 JSON + 2 空格缩进写回
+ *   POST /__editor/asset?path=assets/<子目录>/<名>.glb  原样写二进制
+ * 没有这个接口时（静态预览、别人只是打开看）降级：场景下载成 JSON，
+ * 导入则提示手动放文件 —— 页面不假装自己能写磁盘。
+ */
+const edStatus = (text, kind = '') => {
+  const el = document.getElementById('edStatus');
+  if (!el) return;
+  el.textContent = text;
+  el.dataset.kind = kind;
+};
+
+const editorApi = await (async () => {
+  try {
+    /* 静态服务器对未知路径常回 200 + index.html，所以验内容而不只看状态码 */
+    const r = await fetch('/__editor/ping', { cache: 'no-store' });
+    return r.ok && (await r.text()).trim() === 'h3d-editor';
+  } catch { return false; }
+})();
+
+const round4 = (v) => {
+  const n = Math.round(v * 1e4) / 1e4;
+  return Object.is(n, -0) ? 0 : n;
+};
+const EPS = 1e-9;
+/** 全部 16 个分量一致（同一套输入算出来的矩阵应逐位相等，eps 只是保险） */
+const matricesEqual = (a, b) => a.elements.every((v, i) => Math.abs(v - b.elements[i]) < EPS);
+/** 只比 3×3 基（旋转+缩放），平移列不算 —— 判断"动的是不是只有位置" */
+const sameBasis = (a, b) => [0, 1, 2, 4, 5, 6, 8, 9, 10]
+  .every((i) => Math.abs(a.elements[i] - b.elements[i]) < EPS);
+const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-')
+  .replace(/^-+|-+$/g, '').slice(0, 40) || 'asset';
+const uniqueId = (seed, taken) => {
+  let id = seed;
+  for (let n = 2; taken.has(id); n++) id = `${seed}-${n}`;
+  return id;
+};
+
+/**
+ * 把运行时的编辑写回 `spec`（场景 JSON 的唯一真相）。
+ *
+ * 三类编辑各有各的落点：
+ *   · 拖动 → 从代理矩阵取 pos；旋转/缩放没变就**保留场景里写的手工值**
+ *   · 槽位材质 → 内建基底写成一个具名材质条目（`<item>-s<slot>`），文件材质只存乘数
+ *   · 整件覆盖 → `items[].overrides`（example 自己的扩展字段，装配时再交给 setOverrides）
+ *
+ * 变换只写"真的动过的"：四元数分解出的欧拉角和手写的 `[0, 170, 0]` 数学上是同一个
+ * 旋转，但字符串差很多（`-180, 10, -180`）—— 没编辑过的东西不应被规范化的格式洗掉。
+ */
+function syncSpec() {
+  for (const p of spec.items) {
+    const proxy = proxies.get(p.id);
+    if (proxy) {
+      const authored = new THREE.Matrix4().fromArray(matrixOf(p));
+      const current = proxy.matrix;
+      if (!matricesEqual(current, authored)) {
+        /* 平移：拖动只改它。旋转/缩放没变就别动 rot/scale，保留作者写的形式 */
+        const pos = new THREE.Vector3();
+        current.decompose(pos, new THREE.Quaternion(), new THREE.Vector3());
+        const posJson = [round4(pos.x), round4(pos.y), round4(pos.z)];
+        if (posJson.some((v, i) => v !== p.pos?.[i])) p.pos = posJson;
+
+        const basisSame = sameBasis(authored, current);
+        if (!basisSame) {
+          /* 旋转或缩放真的变了：整矩阵分解（本页没有旋转 UI，正常到不了这） */
+          const quat = new THREE.Quaternion();
+          const scl = new THREE.Vector3();
+          current.decompose(pos, quat, scl);
+          const eul = new THREE.Euler().setFromQuaternion(quat, 'XYZ');
+          const rot = [round4(eul.x * 180 / Math.PI), round4(eul.y * 180 / Math.PI), round4(eul.z * 180 / Math.PI)];
+          if (rot.some((v) => v !== 0)) p.rot = rot;
+          else delete p.rot;
+          const s = [round4(scl.x), round4(scl.y), round4(scl.z)];
+          if (s.every((v) => v === 1)) delete p.scale;
+          else p.scale = s;
+        }
+      }
+    }
+
+    const asset = assets[p.asset];
+    if (!asset) continue;
+    const slots = Math.max(1, asset.slots);
+    const outMats = [];
+    let materialsChanged = false;
+    for (let i = 0; i < slots; i++) {
+      const prev = p.materials?.[i] ?? null;
+      const entry = slotEdits.get(`${p.id}:${i}`);
+      if (!entry?.edited) { outMats.push(prev); continue; }
+      materialsChanged = true;
+      if (entry.kind === 'none') { outMats.push(null); continue; }
+      if (entry.kind === 'file') {
+        outMats.push('file');
+        /* 文件材质只存乘数：贴图 id（tex-3）是每次装配现场发的号，写进 JSON 下次对不上 */
+        const g = spec.glb[p.asset];
+        if (g) {
+          const pbr = entry.desc.pbr ?? {};
+          (g.slotTint ??= {})[i] = { color: pbr.color, roughness: pbr.roughness };
+        }
+        continue;
+      }
+      const mid = `${p.id}-s${i}`;
+      spec.materials[mid] = entry.desc;
+      outMats.push(mid);
+    }
+    /* 没动过槽位就别重写：`['file']` 会被展开成 6 个同样的字符串，diff 全是噪声 */
+    if (materialsChanged) p.materials = outMats;
+
+    const set = wholeEdited.get(p.id);
+    if (set?.size) {
+      const info = wholeInfo.get(p.id);
+      const ov = {};
+      if (set.has('color')) ov.color = info.color;
+      if (set.has('roughness')) ov.roughness = info.roughness;
+      if (set.has('metalness')) ov.metalness = info.metalness;
+      p.overrides = ov;
+    } else {
+      delete p.overrides;
+    }
+  }
+}
+
+async function saveScene() {
+  syncSpec();
+  const json = `${JSON.stringify(spec, null, 2)}\n`;
+  if (editorApi) {
+    try {
+      const r = await fetch(`/__editor/scene?path=${encodeURIComponent('scenes/showroom.json')}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: json,
+      });
+      if (!r.ok) throw new Error(await r.text());
+      edStatus(`已写回 scenes/showroom.json · ${(json.length / 1024).toFixed(1)} KB`, 'ok');
+    } catch (e) {
+      edStatus(`写回失败：${e.message}`, 'err');
+    }
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+  a.download = 'showroom.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  edStatus('已下载 showroom.json（无写接口，需手动替换 scenes/）', 'warn');
+}
+
+async function importGlbFile(file) {
+  const dir = document.getElementById('edDir').value;
+  const stem = file.name.replace(/\.glb$/i, '');
+  const rel = `${dir}/${slug(stem)}.glb`;
+  const takenAssets = new Set([...Object.keys(spec.shapes), ...Object.keys(spec.glb)]);
+  const id = uniqueId(slug(stem), takenAssets);
+
+  if (editorApi) {
+    try {
+      const r = await fetch(`/__editor/asset?path=${encodeURIComponent(`assets/${rel}`)}`, {
+        method: 'POST',
+        body: file,
+      });
+      if (!r.ok) throw new Error(await r.text());
+    } catch (e) {
+      edStatus(`写入 assets/${rel} 失败：${e.message}`, 'err');
+      return;
+    }
+  }
+
+  /* 先记住当前编辑，再往 spec 里加；装配失败就回滚，别留下一条打不开的资产 */
+  syncSpec();
+  const prevItemCount = spec.items.length;
+  spec.glb[id] = { file: rel, up: 'y', uvMeters: [1, 1], center: 'xz-floor-y' };
+  const itemId = uniqueId(id, new Set(spec.items.map((it) => it.id)));
+  spec.items.push({
+    id: itemId,
+    asset: id,
+    pos: [round4(controls.target.x), 0, round4(controls.target.z)],
+    rot: [0, 0, 0],
+    materials: ['file'],
+    label: stem,
+  });
+
+  try {
+    await reloadScene();
+  } catch (e) {
+    delete spec.glb[id];
+    spec.items.length = prevItemCount;
+    edStatus(`这个 GLB 装配失败：${e.message}`, 'err');
+    return;
+  }
+  setSelected(itemId);
+  edStatus(editorApi
+    ? `已写入 assets/${rel} · 场景里新增 ${itemId}`
+    : `请把 ${file.name} 放到 assets/${rel}（开发服务器未开写接口）`, editorApi ? 'ok' : 'warn');
+}
+
+/* 面板最上面一块：目录选择 + 导入 + 保存。内容不多，直接拼 HTML。 */
+const dirs = [...new Set([
+  'imported',
+  ...Object.values(spec.glb).map((g) => assetRel(g.file).split('/')[0]).filter((d) => d && !d.includes('.')),
+])];
+const edSect = document.createElement('div');
+edSect.className = 'ed';
+edSect.innerHTML = `
+  <div class="edgrp">场景文件（assets/ 相对路径）</div>
+  <div class="edrow">
+    <select id="edDir" title="新模型放进哪个子目录">${dirs.map((d) => `<option value="${d}">assets/${d}/</option>`).join('')}</select>
+    <button class="edbtn" id="edImport" type="button">导入 GLB</button>
+  </div>
+  <div class="edrow">
+    <button class="edbtn" id="edSave" type="button">保存场景</button>
+    <span id="edStatus">${editorApi ? '开发服务器已接写接口' : '只读模式（无写接口）'}</span>
+  </div>
+  <input id="edFile" type="file" accept=".glb" multiple hidden>`;
+panelBody.prepend(edSect);
+
+document.getElementById('edImport').addEventListener('click', () => document.getElementById('edFile').click());
+document.getElementById('edFile').addEventListener('change', async (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  for (const f of files) await importGlbFile(f);
+});
+document.getElementById('edSave').addEventListener('click', () => { saveScene(); });
+addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    saveScene();
+  }
+});
+
 /* ── 右侧卡片：物件信息 + 每个材质槽的选材质与调参 ─────────────────────
  *
  * 槽位换材质走 `renderer.patch({op:'materials'})`：只换这个物件的这个槽，
@@ -683,6 +1016,8 @@ const applySlotMaterial = (item, i, entry) => {
 };
 
 const applyParams = (item, i, params) => {
+  const entry = slotEdits.get(`${item.id}:${i}`);
+  if (entry) entry.edited = true;
   renderer.patch([{ op: 'materialParams', id: item.id, slot: i, params }]);
 };
 
@@ -736,6 +1071,7 @@ const onSlotChange = (item, asset, i, select) => {
     };
   }
   slotEdits.set(`${item.id}:${i}`, entry);
+  entry.edited = true;
   activeSlot = i;
   applySlotMaterial(item, i, entry);
   /* 换槽位材质会重建这一件的材质，覆盖值（在旧材质/旧实例属性上）随之丢掉。
@@ -1318,15 +1654,43 @@ const loop = () => {
   }
   requestAnimationFrame(loop);
 };
+
+/* 装配完成后的界面复位：清掉上一个场景的选中与缓存，
+   再把场景文件里存的"整件覆盖"接回 UI 状态（库那边已由 applyOverridesFromSpec 接好）。 */
+onSceneReloaded = () => {
+  setSelected(null);
+  selRoot.visible = false;
+  slotRoot.visible = false;
+  cardEl.classList.add('hide');
+  slotEdits.clear();
+  wholeInfo.clear();
+  wholeEdited.clear();
+  slotBoundsCache.clear();
+  hullCache.clear();
+  selGeoKey = '';
+  for (const p of spec.items) {
+    if (p.overrides) wholeEdited.set(p.id, new Set(Object.keys(p.overrides)));
+  }
+  syncLineResolution();
+};
+
+await reloadScene();
 requestAnimationFrame(loop);
 
 window.__dbg = {
   THREE,
   camera,
   controls,
-  ir,
-  objects: ir.items,
-  warnings,
+  /* 装配会整份换掉这些变量（导入 GLB / 重载），所以用 getter 而不是快照 */
+  get ir() { return ir; },
+  get objects() { return ir.items; },
+  get warnings() { return warnings; },
+  get assets() { return assets; },
+  get spec() { return spec; },
+  saveScene: () => saveScene(),
+  syncSpec: () => syncSpec(),
+  reload: () => reloadScene(),
+  editorApi: () => editorApi,
   stats: () => renderer.stats,
   drag: () => Boolean(drag),
   selected: () => selectedId,

@@ -20,6 +20,7 @@
     "dev": "vite",
     "preview": "vite preview",
     "material:check": "node tools/material-check.mjs",
+    "editor:check": "node tools/editor-check.mjs",
     "perf:check": "node tools/perf-check.mjs"
   },
   "devDependencies": {

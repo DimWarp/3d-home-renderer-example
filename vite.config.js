@@ -1,7 +1,10 @@
 import { defineConfig } from 'vite';
+import { editorFs } from './tools/vite-editor-fs.mjs';
 
 export default defineConfig({
   root: '.',
+  // 开发期的"保存到本地"接口：写 scenes/*.json 与 assets/ 下的文件（只在 dev 生效）
+  plugins: [editorFs()],
   server: {
     port: 5178,
     strictPort: true,
