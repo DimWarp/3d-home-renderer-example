@@ -1,0 +1,153 @@
+/**
+ * 验收：左侧渲染参数面板 + 右侧槽位材质编辑。
+ *
+ * 断言的是"该动的东西动了、不该动的没动"：
+ *   · 面板项数 = describe() 里 scope:'render' 的参数数（页面不写死滑杆表）
+ *   · 槽位数 = 资产材质槽数，选项里必须有"文件"/"无"
+ *   · 换槽位材质 / 拖参数 都不增加 rebuilds（走 patch，不重建场景）
+ *   · 换材质后材质数 +1（patch 新建了一个实例）
+ *   · 取消选中后卡片隐藏
+ *
+ * 用法：node tools/material-check.mjs [url]
+ */
+import assert from 'node:assert/strict';
+import puppeteer from 'puppeteer-core';
+import { resolveBrowser, argsFor } from './browser.mjs';
+
+const url = process.argv[2] ?? 'http://localhost:5178/pages/showroom.html';
+const browser = await puppeteer.launch({
+  executablePath: resolveBrowser(),
+  headless: 'new',
+  args: argsFor({ software: false }),
+  defaultViewport: { width: 1280, height: 720, deviceScaleFactor: 1 },
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+try {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+
+  await page.goto(url, { waitUntil: 'load', timeout: 120000 });
+  await page.waitForFunction(() => window.__dbg?.objects?.length > 0, { timeout: 90000 });
+
+  /* ── 左面板：由 describe() 生成，页面不写死 ── */
+  const panel = await page.evaluate(() => ({
+    rows: document.querySelectorAll('#panelBody .row').length,
+    groups: [...document.querySelectorAll('#panelBody .grp')].map((g) => g.textContent),
+    expected: window.__dbg.describe().params.filter((p) => p.scope === 'render' && p.type !== 'enum').length,
+    caps: window.__dbg.describe().capabilities,
+    baseCount: Object.keys(window.__dbg.describe().baseParams).length,
+  }));
+  assert.equal(panel.rows, panel.expected, `面板项数 ${panel.rows} ≠ describe 的 ${panel.expected}`);
+  assert.deepEqual(panel.groups, ['即时生效', '需要重建 pass']);
+  assert.equal(panel.caps.patch, 1, 'describe() 没上报 patch 能力');
+  assert.ok(panel.baseCount >= 6, `baseParams 太少：${panel.baseCount}`);
+
+  /* 折叠 */
+  await page.click('#panelHead');
+  assert.equal(await page.evaluate(() => document.getElementById('panel').classList.contains('collapsed')), true);
+  await page.click('#panelHead');
+
+  /* ── 选中沙发 ── */
+  const pt = await page.evaluate(() => {
+    const d = window.__dbg;
+    d.controls.enableDamping = false;
+    d.controls.enabled = false;
+    d.camera.position.set(-1.0, 1.4, 0.3);
+    d.controls.target.set(-3.2, 0.6, -1.5);
+    d.controls.update();
+    d.camera.updateMatrixWorld(true);
+    d.camera.matrixWorldInverse.copy(d.camera.matrixWorld).invert();
+    const it = d.objects.find((o) => o.id === 'sofa');
+    const m = new d.THREE.Matrix4().fromArray(it.matrix);
+    const c = new d.THREE.Vector3().setFromMatrixPosition(m).add(new d.THREE.Vector3(0, 0.45, 0));
+    c.project(d.camera);
+    return { x: Math.round((c.x + 1) * 640), y: Math.round((1 - c.y) * 360) };
+  });
+  await sleep(300);
+  await page.mouse.click(pt.x, pt.y);
+  await sleep(350);
+  assert.equal(await page.evaluate(() => window.__dbg.selected()), 'sofa');
+
+  const card = await page.evaluate(() => {
+    const sels = [...document.querySelectorAll('#card .slot select')];
+    return {
+      slots: sels.length,
+      options: sels[0] ? [...sels[0].options].map((o) => o.textContent) : [],
+      params: document.querySelectorAll('#card #slotParams .prow').length,
+      tag: document.querySelectorAll('#sel-tag').length,
+    };
+  });
+  assert.equal(card.slots, 6, `沙发应该有 6 个材质槽，实际 ${card.slots}`);
+  assert.ok(card.options.includes('文件'), '下拉里没有"文件"');
+  assert.ok(card.options.includes('无'), '下拉里没有"无"');
+  assert.ok(card.options.includes('橡木'), '下拉里没有内建材质');
+  assert.ok(card.params >= 4, `槽位参数太少：${card.params}`);
+  assert.equal(card.tag, 0, '选框上方的名称标签应该已经去掉');
+
+  /* ── 换槽位材质：不重建 ── */
+  const before = await page.evaluate(() => window.__dbg.stats());
+  await page.evaluate(() => {
+    const sel = document.querySelector('#card .slot select');
+    sel.value = 'base:oak';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await sleep(500);
+  const afterMat = await page.evaluate(() => ({
+    stats: window.__dbg.stats(),
+    value: document.querySelector('#card .slot select').value,
+    params: document.querySelectorAll('#card #slotParams .prow').length,
+  }));
+  assert.equal(afterMat.value, 'base:oak', '下拉没有切到橡木');
+  assert.equal(afterMat.stats.rebuilds, before.rebuilds, '换材质触发了场景重建');
+  assert.ok(afterMat.stats.materials > before.materials, '材质数没有增加（patch 应该新建一个实例）');
+  assert.ok(afterMat.params > card.params - 1, '换基底后参数行没有刷新');
+
+  /* ── 拖参数：不重建、不改材质数 ── */
+  const beforeParam = afterMat.stats;
+  const slid = await page.evaluate(() => {
+    const ranges = [...document.querySelectorAll('#card #slotParams input[type=range]')];
+    const r = ranges[ranges.length - 2] ?? ranges[ranges.length - 1];
+    const was = Number(r.value);
+    r.value = String(was * 1.5);
+    r.dispatchEvent(new Event('input', { bubbles: true }));
+    return { was, now: Number(r.value), count: ranges.length };
+  });
+  await sleep(400);
+  const afterParam = await page.evaluate(() => window.__dbg.stats());
+  assert.notEqual(slid.now, slid.was, '滑杆没动');
+  assert.equal(afterParam.rebuilds, beforeParam.rebuilds, '拖参数触发了场景重建');
+  assert.equal(afterParam.materials, beforeParam.materials, '拖参数不该新建材质');
+  await page.screenshot({ path: '.cache/material-check-after.png' });
+
+  /* ── 换成"文件"材质 ── */
+  const fileOk = await page.evaluate(async () => {
+    const sel = document.querySelector('#card .slot select');
+    sel.value = 'file';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 400));
+    return document.querySelector('#card .slot select').value;
+  });
+  assert.equal(fileOk, 'file', '"文件"材质没切上');
+  await page.screenshot({ path: '.cache/material-check-file.png' });
+
+  /* ── 取消选中：卡片收起 ── */
+  await page.mouse.click(1230, 690);
+  await sleep(200);
+  const cleared = await page.evaluate(() => ({
+    sel: window.__dbg.selected(),
+    card: !document.getElementById('card').classList.contains('hide'),
+    overlay: window.__dbg.overlay(),
+  }));
+  assert.equal(cleared.sel, null, '点空白没有取消选中');
+  assert.equal(cleared.card, false, '取消选中后卡片没隐藏');
+  assert.equal(cleared.overlay.visible, false, '取消选中后高亮没隐藏');
+
+  assert.deepEqual(errors, [], `页面错误：${errors.join('; ')}`);
+  console.log(`[panel] ok  ${panel.rows} 项 · 基底 ${panel.baseCount}`);
+  console.log(`[mat] ok  槽位 ${card.slots} · rebuilds ${before.rebuilds}→${afterParam.rebuilds} · 材质 ${before.materials}→${afterMat.stats.materials}`);
+} finally {
+  await browser.close();
+}

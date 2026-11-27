@@ -18,7 +18,8 @@
     "drag:check": "node tools/drag-check.mjs",
     "diff": "node tools/compare.mjs",
     "dev": "vite",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "material:check": "node tools/material-check.mjs"
   },
   "devDependencies": {
     "pngjs": "^7.0.0",

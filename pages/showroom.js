@@ -72,8 +72,19 @@ async function loadGlb(desc) {
   gltf.scene.updateMatrixWorld(true);
 
   const parts = [];
+  /* 每个 primitive 自带的材质：下拉里的"文件"就是它。
+     库不支持贴图，所以只取颜色/粗糙/金属度，作为近似；贴图丢掉。 */
+  const fileMats = [];
   gltf.scene.traverse((o) => {
     if (!o.isMesh) return;
+    const src = Array.isArray(o.material) ? o.material[0] : o.material;
+    fileMats.push(src ? {
+      pbr: {
+        color: `#${src.color ? src.color.getHexString() : 'cccccc'}`,
+        roughness: typeof src.roughness === 'number' ? src.roughness : 1,
+        metalness: typeof src.metalness === 'number' ? src.metalness : 0,
+      },
+    } : null);
     let g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
     g.applyMatrix4(o.matrixWorld);
     if (!g.getAttribute('normal')) g.computeVertexNormals();
@@ -144,6 +155,7 @@ async function loadGlb(desc) {
     slots: parts.length,
     uvMeters: desc.uvMeters ?? [1, 1],
     up: desc.up ?? 'y',
+    fileMats,
   };
 }
 
@@ -238,17 +250,12 @@ const resize = () => {
 resize();
 addEventListener('resize', resize);
 
-/* ── 选中高亮 + 信息卡片 ─────────────────────────────────────────────
+/* ── 选中高亮（三维角标）───────────────────────────────────────────────
  *
- * 高亮走库的 overlay 挂载点（M3-1 之后新增）：`renderer.overlay` 是库挂在
- * 渲染场景里的 Group，我们把线框放进去，于是它和场景一起过相机、过透视、
- * 跟着物件矩阵走 —— 这才是世界空间里的选中框，不是贴在屏幕上的二维框。
- *
- * 分工：
- *   · 库负责挂载与渲染，不读不改不 dispose 里面的东西
- *   · "什么被选中"、"框长什么样"全在调用者（这里）
+ * 高亮走库的 overlay 挂载点：`renderer.overlay` 是库挂在渲染场景里的 Group，
+ * 我们把线框放进去，于是它和场景一起过相机、过透视、跟着物件矩阵走。
+ * 分工：库只挂载与渲染；"什么被选中"、"框长什么样"全在调用者这边。
  */
-const selTag = document.getElementById('sel-tag');
 const cardEl = document.getElementById('card');
 
 const SEL_COLOR = 0x3b82f6;
@@ -257,9 +264,7 @@ const SEL_COLOR = 0x3b82f6;
    WebGL 的 LineSegments 线宽恒为 1px（近景太细、还不能调），
    而固定世界厚度的方条在 12m 外只有 0.4 像素、等于消失（这是实测踩到的）。
    所以顶点沿法线偏移 2*depth/(P11*H) * 半宽像素 —— 远近都是 2 像素粗的棱。
-   只画一层、开深度测试：被家具挡住的棱自动消失，像"隐线消除"。
-   试过再加一层关深度测试的透视层，但薄线在物体轮廓附近会被切成断续的虚线，
-   看着像 bug，不如只留实体层 —— 物件整个被挡住时靠标签和卡片仍然知道选中了谁。 */
+   只画一层、开深度测试：被家具挡住的棱自动消失，像"隐线消除"。 */
 const selVertex = /* glsl */ `
   uniform float uHalfPx;      // 半宽（像素）
   uniform float uWorldPerPx;  // 深度 1 处，1 像素对应多少世界单位
@@ -275,21 +280,19 @@ const selFragment = /* glsl */ `
   uniform float uAlpha;
   void main() { gl_FragColor = vec4(uColor, uAlpha); }`;
 
-const makeSelMat = (alpha, depthTest) => new THREE.ShaderMaterial({
+const selSolidMat = new THREE.ShaderMaterial({
   vertexShader: selVertex,
   fragmentShader: selFragment,
   transparent: true,
   depthWrite: false,
-  depthTest,
   uniforms: {
     uHalfPx: { value: 1.2 },
     uWorldPerPx: { value: 0.001 },
     uColor: { value: new THREE.Color(SEL_COLOR) },
-    uAlpha: { value: alpha },
+    uAlpha: { value: 0.95 },
   },
 });
 
-const selSolidMat = makeSelMat(0.95, true);
 const selRoot = new THREE.Group();
 selRoot.matrixAutoUpdate = false;   // 矩阵由调用者每帧写
 const selSolid = new THREE.Mesh(new THREE.BufferGeometry(), selSolidMat);
@@ -334,7 +337,7 @@ const BASE_NAMES = {
   oak: '橡木', walnut: '胡桃木', darkwood: '深色木', whiteoak: '白橡',
   plaster: '石灰洗', limewash: '石灰洗', clay: '黏土涂料', paint: '乳胶漆',
   boucle: '圈绒', rug: '短绒', shortpile: '短绒', fabric: '织物',
-  linen: '亚麻', velvet: '丝绒', generic: '纯色',
+  linen: '亚麻', velvet: '丝绒', generic: '纯色', rust: '锈蚀金属',
 };
 
 const itemsById = new Map(ir.items.map((it) => [it.id, it]));
@@ -343,43 +346,321 @@ const labels = new Map(spec.items.map((it) => [it.id, it.label ?? it.id]));
 let selectedId = null;
 let posEl = null;
 
-const setSelected = (id) => {
-  if (id === selectedId) return;
-  selectedId = id;
-  posEl = null;
-  if (id == null) {
-    selRoot.visible = false;
-    selTag.classList.add('hide');
-    cardEl.classList.add('hide');
-    return;
+/* ── 左侧：场景级渲染参数（内容全部来自 describe()）────────────────────
+ *
+ * 这一块不写死任何滑杆：`renderer.describe()` 给出参数名、范围、步长、
+ * `affects`（uniform = 即时，regroup = 松手再提交）和依赖关系。
+ * 加参数只需在库里加一行 schema，页面不用动。
+ */
+const panelEl = document.getElementById('panel');
+const panelBody = document.getElementById('panelBody');
+document.getElementById('panelHead').addEventListener('click', () => {
+  panelEl.classList.toggle('collapsed');
+});
+
+const caps = renderer.describe();
+const renderParams = caps.params.filter((p) => p.scope === 'render' && p.type !== 'enum');
+const paramState = Object.fromEntries(renderParams.map(
+  (p) => [p.key, Array.isArray(p.def) ? [...p.def] : p.def],
+));
+const paramRows = new Map();
+const fmtNum = (v) => (typeof v === 'number' && !Number.isInteger(v) ? v.toFixed(2) : String(v));
+
+const refreshDeps = () => {
+  for (const p of renderParams) {
+    const ok = !p.requires || p.requires.every((k) => {
+      const v = paramState[k];
+      return typeof v === 'boolean' ? v : Number(v) > 0;
+    });
+    const row = paramRows.get(p.key);
+    if (!row) continue;
+    row.classList.toggle('dis', !ok);
+    const inp = row.querySelector('input');
+    if (inp) inp.disabled = !ok;
   }
-  renderCard();
 };
 
-const materialChips = (item) => {
+const applyParam = (p, value) => {
+  paramState[p.key] = value;
+  renderer.setPipeline({ [p.key.replace(/^pipeline\./, '')]: value });
+  refreshDeps();
+};
+
+let lastGroup = '';
+for (const p of renderParams) {
+  const group = p.affects === 'uniform' ? '即时生效' : '需要重建 pass';
+  if (group !== lastGroup) {
+    lastGroup = group;
+    const head = document.createElement('div');
+    head.className = 'grp';
+    head.textContent = group;
+    panelBody.appendChild(head);
+  }
+  const row = document.createElement('div');
+  if (p.type === 'bool') {
+    row.className = 'row chk';
+    row.innerHTML = `<label><input type="checkbox"><span>${p.label}</span></label>`;
+    const cb = row.querySelector('input');
+    cb.checked = Boolean(paramState[p.key]);
+    cb.addEventListener('change', () => applyParam(p, cb.checked));
+  } else if (p.type === 'vec3') {
+    row.className = 'row vec';
+    row.innerHTML = `<span title="${p.label}">${p.label}</span><div class="vec3">${[0, 1, 2]
+      .map((i) => `<input type="number" step="0.01" data-i="${i}">`).join('')}</div>`;
+    const inputs = [...row.querySelectorAll('input')];
+    inputs.forEach((inp, i) => {
+      inp.value = fmtNum(paramState[p.key][i]);
+      inp.addEventListener('change', () => {
+        applyParam(p, inputs.map((x) => Number(x.value)));
+      });
+    });
+  } else {
+    row.className = 'row';
+    row.innerHTML = `<span title="${p.label}">${p.label}</span><input type="range" min="${p.min ?? 0}" `
+      + `max="${p.max ?? 1}" step="${p.step ?? 0.01}"><span class="val"></span>`;
+    const range = row.querySelector('input');
+    const val = row.querySelector('.val');
+    range.value = String(paramState[p.key]);
+    const show = () => { val.textContent = fmtNum(Number(range.value)) + (p.unit ?? ''); };
+    show();
+    /* uniform 级的即时生效；regroup 会重建 composer，等松手 */
+    range.addEventListener('input', () => {
+      show();
+      if (p.affects === 'uniform') applyParam(p, Number(range.value));
+    });
+    range.addEventListener('change', () => {
+      if (p.affects !== 'uniform') applyParam(p, Number(range.value));
+    });
+  }
+  paramRows.set(p.key, row);
+  panelBody.appendChild(row);
+}
+refreshDeps();
+
+/* ── 右侧卡片：物件信息 + 每个材质槽的选材质与调参 ─────────────────────
+ *
+ * 槽位换材质走 `renderer.patch({op:'materials'})`：只换这个物件的这个槽，
+ * 不重建场景；调参走 `{op:'materialParams'}`：只写 uniform，滑杆实时生效。
+ * 两个都不会让重建计数动。 */
+const slotEdits = new Map();      // `${itemId}:${slot}` → { kind, base, desc }
+let activeSlot = 0;
+let seedCounter = 0;
+
+const deepClone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
+
+const fillBaseDefaults = (entry) => {
+  const bp = caps.baseParams[entry.base];
+  if (!bp) return;
+  const s = entry.desc.surface ?? (entry.desc.surface = {});
+  if (!s.size || s.size[0] <= 0 || s.size[1] <= 0) s.size = [...bp.size];
+  if (!s.colors?.length) s.colors = [...bp.colors];
+  if (!s.params?.length) s.params = [...bp.params];
+  if (typeof s.seed !== 'number') s.seed = 7;
+  if (!entry.desc.bump) entry.desc.bump = { scale: 28, amount: 1 };
+};
+
+const slotEntry = (item, asset, i) => {
+  const key = `${item.id}:${i}`;
+  const hit = slotEdits.get(key);
+  if (hit) return hit;
+
+  const mid = item.materials[i];
+  const raw = mid ? ir.materials[mid] : null;
+  let entry;
+  if (raw) {
+    const base = raw.base ?? 'generic';
+    entry = { kind: 'base', base, desc: deepClone(raw) };
+  } else if (asset.fileMats?.[i]) {
+    entry = { kind: 'file', base: null, desc: deepClone(asset.fileMats[i]) };
+  } else {
+    entry = { kind: 'none', base: null, desc: null };
+  }
+  /* 基底缺省值补全：IR 里可能只写了 base，滑杆需要具体数值 */
+  if (entry.kind === 'base') fillBaseDefaults(entry);
+  slotEdits.set(key, entry);
+  return entry;
+};
+
+const applySlotMaterial = (item, i, entry) => {
+  const slots = new Array(item.materials.length).fill(undefined);
+  slots[i] = entry.desc;
+  renderer.patch([{ op: 'materials', id: item.id, slots }]);
+};
+
+const applyParams = (item, i, params) => {
+  renderer.patch([{ op: 'materialParams', id: item.id, slot: i, params }]);
+};
+
+/** 基底下拉里可选的项（别名重复的中文名只留一个） */
+const baseOptions = () => {
+  const seen = new Set();
   const out = [];
-  for (const mid of item.materials) {
-    const m = mid ? ir.materials[mid] : null;
-    if (!m) continue;
-    const base = m.base ?? 'generic';
-    const color = m.surface?.colors?.[0] ?? m.pbr?.color ?? '#8a8f98';
-    if (out.some((x) => x.base === base && x.color === color)) continue;
-    out.push({ base, color, name: BASE_NAMES[base] ?? base, pattern: m.pattern?.kind });
+  for (const name of caps.bases) {
+    if (!caps.baseParams[name]) continue;
+    const label = BASE_NAMES[name] ?? name;
+    if (seen.has(label)) continue;
+    seen.add(label);
+    out.push([name, label]);
   }
   return out;
 };
 
-/** 世界尺寸：局部包围盒 × 矩阵各轴缩放 */
-const worldSize = (matrixArr, b) => {
-  const m = new THREE.Matrix4().fromArray(matrixArr);
-  const s = [0, 0, 0].map((_, i) => new THREE.Vector3().setFromMatrixColumn(m, i).length());
-  return [0, 1, 2].map((i) => Math.abs(b[1][i] - b[0][i]) * s[i]);
+const slotSelectHtml = (item, asset, i, entry) => {
+  const current = entry.kind === 'file' ? 'file' : entry.kind === 'none' ? 'none' : `base:${entry.base}`;
+  const opts = [];
+  /* 文件自带材质：有才给"文件"，没有就是"无"（库的默认中性材质） */
+  if (asset.fileMats?.[i]) opts.push(['file', '文件']);
+  opts.push(['none', '无']);
+  for (const [name, label] of baseOptions()) opts.push([`base:${name}`, label]);
+  return opts.map(([v, l]) => `<option value="${v}"${v === current ? ' selected' : ''}>${l}</option>`).join('');
 };
 
-const fmtPos = (matrixArr) => {
-  const p = new THREE.Vector3().setFromMatrixPosition(new THREE.Matrix4().fromArray(matrixArr));
-  return `${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}`;
+const onSlotChange = (item, asset, i, select) => {
+  const v = select.value;
+  let entry;
+  if (v === 'none') {
+    entry = { kind: 'none', base: null, desc: null };
+  } else if (v === 'file') {
+    entry = { kind: 'file', base: null, desc: deepClone(asset.fileMats[i]) };
+  } else {
+    const base = v.slice(5);
+    const bp = caps.baseParams[base];
+    entry = {
+      kind: 'base',
+      base,
+      desc: {
+        base,
+        surface: {
+          size: [...(bp?.size ?? [1, 1])],
+          colors: [...(bp?.colors ?? ['#cccccc'])],
+          params: [...(bp?.params ?? [0])],
+          seed: 7 + i * 13 + (seedCounter++ % 89),
+        },
+        bump: { scale: 28, amount: 1 },
+      },
+    };
+  }
+  slotEdits.set(`${item.id}:${i}`, entry);
+  activeSlot = i;
+  applySlotMaterial(item, i, entry);
+  renderCard();
 };
+
+const pr = (label, html) => `<div class="prow"><span>${label}</span>${html}</div>`;
+
+const rangeRow = (label, raw, min, max, step, onInput) => {
+  const value = typeof raw === 'number' && Number.isFinite(raw) ? raw : min;
+  const el = document.createElement('div');
+  el.className = 'prow';
+  el.innerHTML = `<span>${label}</span><input type="range" min="${min}" max="${max}" `
+    + `step="${step}" value="${value}"><span class="val">${fmtNum(value)}</span>`;
+  const range = el.querySelector('input');
+  const val = el.querySelector('.val');
+  range.addEventListener('input', () => {
+    val.textContent = fmtNum(Number(range.value));
+    onInput(Number(range.value));
+  });
+  return el;
+};
+
+function renderSlotParams(item, asset, i) {
+  const host = cardEl.querySelector('#slotParams');
+  if (!host) return;
+  host.textContent = '';
+  const entry = slotEntry(item, asset, i);
+
+  if (entry.kind === 'none') {
+    host.innerHTML = '<div class="empty">默认中性材质，没有可调参数。选一个内建材质试试。</div>';
+    return;
+  }
+
+  if (entry.kind === 'file') {
+    const pbr = entry.desc.pbr ?? {};
+    const colors = document.createElement('div');
+    colors.className = 'prow colors';
+    colors.innerHTML = `<span>颜色</span><div class="swatches"><input type="color" value="${
+      pbr.color ?? '#cccccc'}"></div>`;
+    colors.querySelector('input').addEventListener('input', (e) => {
+      pbr.color = e.target.value;
+      applyParams(item, i, { color: pbr.color });
+    });
+    host.appendChild(colors);
+    host.appendChild(rangeRow('粗糙度', pbr.roughness ?? 1, 0, 1, 0.01, (v) => {
+      pbr.roughness = v;
+      applyParams(item, i, { roughness: v });
+    }));
+    const note = document.createElement('div');
+    note.className = 'empty';
+    note.textContent = '文件材质只取颜色与粗糙度：库暂不支持贴图。';
+    host.appendChild(note);
+    return;
+  }
+
+  const bp = caps.baseParams[entry.base];
+  const s = entry.desc.surface ?? {};
+  const bumpAmt = entry.desc.bump?.amount ?? 1;
+
+  /* 三档配色 */
+  if (s.colors?.length) {
+    const row = document.createElement('div');
+    row.className = 'prow colors';
+    row.innerHTML = `<span>配色</span><div class="swatches">${
+      [0, 1, 2].map((k) => `<input type="color" data-k="${k}" value="${s.colors[k] ?? '#ffffff'}">`).join('')
+    }</div>`;
+    row.querySelectorAll('input').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        s.colors[Number(inp.dataset.k)] = inp.value;
+        applyParams(item, i, { colors: [...s.colors] });
+      });
+    });
+    host.appendChild(row);
+  }
+
+  /* 一块料多大 */
+  if (s.size) {
+    const row = document.createElement('div');
+    row.className = 'prow size';
+    row.innerHTML = `<span>一块料</span><div class="duo">`
+      + `<input type="number" min="0.01" step="0.05" data-k="0" value="${s.size[0]}">`
+      + `<input type="number" min="0.01" step="0.05" data-k="1" value="${s.size[1]}"></div>`;
+    row.querySelectorAll('input').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        s.size[Number(inp.dataset.k)] = Math.max(0.01, Number(inp.value) || 0.01);
+        applyParams(item, i, { size: [...s.size] });
+      });
+    });
+    host.appendChild(row);
+  }
+
+  host.appendChild(rangeRow('颗粒', bumpAmt, 0, 1, 0.01, (v) => {
+    entry.desc.bump = { ...(entry.desc.bump ?? { scale: 28 }), amount: v };
+    applyParams(item, i, { bump: v });
+  }));
+
+  /* 基底四个专属参数：名字和范围都来自 describe().baseParams */
+  if (bp) {
+    for (let k = 0; k < Math.min(4, s.params?.length ?? 0); k++) {
+      const [min, max, step] = bp.ranges[k] ?? [0, 1, 0.01];
+      host.appendChild(rangeRow(bp.labels[k] ?? `参数 ${k + 1}`, s.params[k], min, max, step, (v) => {
+        s.params[k] = v;
+        applyParams(item, i, { params: [...s.params] });
+      }));
+    }
+  }
+
+  /* 拼缝（有才显示） */
+  if (entry.desc.pattern) {
+    const pat = entry.desc.pattern;
+    host.appendChild(rangeRow('缝宽', pat.seam ?? 0.0055, 0, 0.02, 0.0005, (v) => {
+      pat.seam = v;
+      applyParams(item, i, { seam: v });
+    }));
+    host.appendChild(rangeRow('每块色差', pat.tint ?? 0, 0, 0.5, 0.01, (v) => {
+      pat.tint = v;
+      applyParams(item, i, { seamTint: v });
+    }));
+  }
+}
 
 function renderCard() {
   const it = itemsById.get(selectedId);
@@ -389,29 +670,51 @@ function renderCard() {
   const proxy = proxies.get(selectedId);
   const size = worldSize(proxy.matrix.toArray(), asset.bounds);
   const tris = Math.round((asset.geometry.getAttribute('position')?.count ?? 0) / 3);
-  const chips = materialChips(it);
   const isGlb = Boolean(spec.glb[it.asset]);
-  const pattern = chips.find((c) => c.pattern)?.pattern;
+  const slotCount = Math.max(1, asset.slots);
+  if (activeSlot >= slotCount) activeSlot = 0;
+
+  const slotsHtml = Array.from({ length: slotCount }, (_, i) => {
+    const entry = slotEntry(it, asset, i);
+    return `<div class="slot${i === activeSlot ? ' on' : ''}" data-slot="${i}">`
+      + `<span class="no">${i}</span><select data-slot="${i}">${slotSelectHtml(it, asset, i, entry)}</select></div>`;
+  }).join('');
 
   cardEl.innerHTML = `
     <div class="hd"><span class="nm">${labels.get(it.id) ?? it.id}</span><span class="id">${it.id}</span></div>
-    <div class="sub">${isGlb ? '外部 GLB' : '程序化几何'} · ${asset.slots} 个材质槽${
+    <div class="sub">${isGlb ? '外部 GLB' : '程序化几何'} · ${slotCount} 个材质槽${
       it.fixed ? ' · 固定壳体' : ''
     }</div>
     <dl>
       <dt>尺寸</dt><dd>${size.map((v) => v.toFixed(2)).join(' × ')} m</dd>
       <dt>位置</dt><dd data-pos>${fmtPos(proxy.matrix.toArray())}</dd>
       <dt>三角</dt><dd>${tris.toLocaleString('en-US')}</dd>
-      <dt>材质</dt><dd class="mat">${chips.map((c) => `<i><span class="sw" style="background:${c.color}"></span>${
-        c.name}${c.pattern ? ` · ${c.pattern === 'plank' ? '板条拼' : '方砖拼'}` : ''
-      }</i>`).join('') || '—'}</dd>
     </dl>
+    <div class="sect">材质槽<b>${activeSlot} 号槽</b></div>
+    ${slotsHtml}
+    <div class="params" id="slotParams"></div>
     <div class="foot"><b>${it.fixed ? '固定' : '可拖动'}</b><span>${
       it.fixed ? '壳体不参与选中' : '按住拖动 · 点空白取消'
     }</span></div>`;
+
   cardEl.classList.remove('hide');
-  selTag.classList.remove('hide');
   posEl = cardEl.querySelector('[data-pos]');
+  renderSlotParams(it, asset, activeSlot);
+
+  /* 槽位：点行选中，换下拉换材质 */
+  cardEl.querySelectorAll('.slot').forEach((row) => {
+    const i = Number(row.dataset.slot);
+    const select = row.querySelector('select');
+    select.addEventListener('change', (e) => onSlotChange(it, asset, i, e.target));
+    /* 点整行都算选中这个槽；但点在 select 上不算 —— 那一下要留给下拉本身，
+       否则重建 DOM 会把刚展开的下拉关掉 */
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('select') || activeSlot === i) return;
+      activeSlot = i;
+      renderCard();
+    });
+    row.title = '点这一行编辑这个槽的材质';
+  });
 
   /* 三维角标：几何按**局部**包围盒尺寸生成（矩阵里本来就带缩放），
      同一件家具反复选中时不重建。 */
@@ -431,14 +734,38 @@ function renderCard() {
   selRoot.visible = true;
 }
 
+const setSelected = (id) => {
+  if (id === selectedId) return;
+  selectedId = id;
+  posEl = null;
+  if (id == null) {
+    selRoot.visible = false;
+    cardEl.classList.add('hide');
+    return;
+  }
+  activeSlot = 0;
+  renderCard();
+};
+
+/** 世界尺寸：局部包围盒 × 矩阵各轴缩放 */
+const worldSize = (matrixArr, b) => {
+  const m = new THREE.Matrix4().fromArray(matrixArr);
+  const s = [0, 0, 0].map((_, i) => new THREE.Vector3().setFromMatrixColumn(m, i).length());
+  return [0, 1, 2].map((i) => Math.abs(b[1][i] - b[0][i]) * s[i]);
+};
+
+const fmtPos = (matrixArr) => {
+  const p = new THREE.Vector3().setFromMatrixPosition(new THREE.Matrix4().fromArray(matrixArr));
+  return `${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}`;
+};
+
 const _v = new THREE.Vector3();
 const _w = new THREE.Vector3();
 const _inv = new THREE.Matrix4();
 let lastBox = null;
 
-/* 角标是世界空间的，标签是 DOM 的：标签要贴住物件上沿，所以还是要算一遍
-   屏幕包围盒。投 AABB 八角在透视下会把"前下角"拉得很低，框比家具大一圈；
-   改投 26 个方向的极值点（近似凸包），贴得紧，每帧只 26 次投影。 */
+/* 角标是世界空间的，卡片是 DOM 的：位置行每帧跟着矩阵走。
+   另外算一个屏幕包围盒，仅用于调试口与"物件是否还在画面里"的判断。 */
 const HULL_DIRS = [];
 for (let x = -1; x <= 1; x++) {
   for (let y = -1; y <= 1; y++) {
@@ -479,10 +806,6 @@ function updateSelectionUi() {
   selRoot.matrix.copy(proxy.matrix).multiply(selLocal);
   selRoot.matrixWorldNeedsUpdate = true;
 
-  /* 标签（DOM）需要屏幕位置，所以还是要投影一遍近似凸包 */
-  const pts = hullPoints(selectedId, asset.geometry);
-  const m = proxy.matrix;
-  _inv.copy(camera.matrixWorldInverse);
   const W = canvas.clientWidth || 1;
   const H = canvas.clientHeight || 1;
 
@@ -490,6 +813,9 @@ function updateSelectionUi() {
   const wpp = 2 / Math.max(1e-6, camera.projectionMatrix.elements[5] * H);
   selSolidMat.uniforms.uWorldPerPx.value = wpp;
 
+  const pts = hullPoints(selectedId, asset.geometry);
+  const m = proxy.matrix;
+  _inv.copy(camera.matrixWorldInverse);
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   let front = 0;
   for (const pt of pts) {
@@ -505,20 +831,12 @@ function updateSelectionUi() {
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
   }
-  if (!front || minX > maxX) { selTag.classList.add('hide'); lastBox = null; return; }
-  selTag.classList.remove('hide');
-  lastBox = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
-
-  /* 标签压在物件上沿；顶到屏幕边缘就翻到物件内 */
-  const above = minY > 30;
-  selTag.style.left = `${Math.min(Math.max((minX + maxX) / 2, 40), W - 40).toFixed(1)}px`;
-  selTag.style.top = `${(above ? minY - 4 : minY + 14).toFixed(1)}px`;
-  selTag.style.transform = above ? 'translate(-50%,-100%)' : 'translate(-50%,0)';
-  selTag.textContent = labels.get(selectedId) ?? selectedId;
+  lastBox = front && minX <= maxX
+    ? { x: minX, y: minY, w: maxX - minX, h: maxY - minY }
+    : null;
 
   if (posEl) posEl.textContent = fmtPos(proxy.matrix.toArray());
 }
-
 
 /* ── 物件拖动：先点选，再按住已选中的物件拖 ─────────────────────
    交互属于调用者：库不做 pick，也不保存选中态。

@@ -50,11 +50,15 @@ try {
   assert.equal(await page.evaluate(() => window.__dbg.drag()), false, '第一次点击就进入了拖动');
 
   /* 选中态要有可见反馈：选框 + 信息卡片 */
-  const ui = await page.evaluate(() => ({ card: window.__dbg.card(), frame: window.__dbg.frame() }));
+  const ui = await page.evaluate(() => ({
+    card: window.__dbg.card(),
+    frame: window.__dbg.frame(),
+    name: document.querySelector('#card .nm')?.textContent,
+    slots: document.querySelectorAll('#card .slot select').length,
+  }));
   assert.equal(ui.card.visible, true, '选中后信息卡片没有出现');
-  assert.ok(ui.card.text.includes('三人沙发'), `卡片里没有物件名：${ui.card.text}`);
-  assert.ok(ui.card.text.includes('圈绒'), `卡片里没有材质信息：${ui.card.text}`);
-  assert.ok(ui.card.text.includes('可拖动'), '卡片里没有可拖动状态');
+  assert.equal(ui.name, '三人沙发', `卡片物件名不对：${ui.name}`);
+  assert.ok(ui.slots >= 1, '卡片里没有材质槽');
   /* 高亮是三维角标，挂在库的 overlay 组上 */
   assert.equal(ui.frame.visible, true, '选中后没有出现高亮');
   assert.ok(ui.frame.w > 40 && ui.frame.h > 20, `高亮投影范围太小：${ui.frame.w}×${ui.frame.h}`);
@@ -108,7 +112,7 @@ try {
 
   console.log(`[drag] ok  rebuild ${before.rebuilds}→${after.stats.rebuilds}  draw ${after.stats.drawCalls}  at ${pt.x},${pt.y}`);
   console.log(`[overlay] ok  draw ${base.overlay.drawCalls}→${selOverlay.drawCalls}→${cleared.overlay.drawCalls}  meshes ${selOverlay.meshes}`);
-  console.log(`[select] ok  ${ui.card.text}`);
+  console.log(`[select] ok  ${ui.name} · ${ui.slots} 个材质槽`);
 } finally {
   await browser.close();
 }
