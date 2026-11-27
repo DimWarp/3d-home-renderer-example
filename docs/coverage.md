@@ -48,7 +48,7 @@
 | `patch` 增 / 删 / 换款 | interior | 按钮 + 重建计数（应为 1 次/批） |
 | `setTransforms` 高频写 | interior | 拖动；计数探针 = 0 次重建 |
 | 实例化通道 | showroom | 同几何同材质的件并成 1 个 `InstancedMesh`；数值：`stats.meshes` 明显小于 `stats.items`、draw call 下降，**四机位与不实例化时逐像素一致** |
-| `setOverrides` 逐实例参数 | showroom | 改一件的颜色/粗糙度；人审：只有该件变化；数值：`stats.meshes`/`groups` 不变（不拆组） |
+| `setOverrides` 逐实例参数 | showroom | 卡片顶部「整件」区改颜色/粗糙度/金属度；人审：只有该件变化、多槽一起变；数值：`stats.meshes`/`groups` 不变（沙发是独立 Mesh，不涉及拆组） |
 | `setLights` 灯槽 + 亮灭 | interior | 关灯按钮；数值：program 数不变 |
 | `setCamera` | 全部 | 鼠标交互 |
 | `setQuality` 参数集 | perf / interior | 切档；数值：draw call 与 p95 跟着变 |

@@ -75,7 +75,7 @@ try {
   const initial = await page.evaluate(() => ({
     slot: window.__dbg.slotFrame(),
     params: document.querySelectorAll('#card #slotParams .prow').length,
-    title: document.querySelector('#card .sect b')?.textContent,
+    title: document.querySelector('#card #slotHead')?.textContent,
   }));
   assert.equal(initial.slot.slot, -1, `选中物件后默认选中了 ${initial.slot.slot} 号槽`);
   assert.equal(initial.slot.visible, false, '没选槽位时就出现了黄框');
@@ -109,6 +109,52 @@ try {
   /* 沙发的 0 号槽默认是「文件」材质（GLB 原贴图），现在不是"只有颜色/粗糙度"了 */
   assert.ok(/贴图取自 GLB/.test(card.note), `文件材质说明不对：${card.note}`);
   assert.equal(card.tag, 0, '选框上方的名称标签应该已经去掉');
+
+  /* ── 整件覆盖（setOverrides）：颜色/粗糙度/金属度，不重建 ── */
+  const whole = await page.evaluate(() => {
+    const host = document.querySelector('#wholeParams');
+    return {
+      rows: host.querySelectorAll('.prow').length,
+      hasColor: !!host.querySelector('input[type=color]'),
+      ranges: host.querySelectorAll('input[type=range]').length,
+      tag: document.querySelector('#wholeTag').textContent,
+      resetDisabled: host.querySelector('.reset').disabled,
+      stats: window.__dbg.stats(),
+    };
+  });
+  assert.equal(whole.rows, 3, `整件区应有 3 行（颜色/粗糙度/金属度），实际 ${whole.rows}`);
+  assert.ok(whole.hasColor, '整件区缺颜色');
+  assert.equal(whole.ranges, 2, '整件区应有粗糙度与金属度两个滑杆');
+  assert.equal(whole.tag, '跟随材质', `刚选中时不该是已覆盖：${whole.tag}`);
+  assert.equal(whole.resetDisabled, true, '没覆盖过时「还原」应该禁用');
+
+  await page.evaluate(() => {
+    const inp = document.querySelector('#wholeParams input[type=color]');
+    inp.value = '#10b981';
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await sleep(350);
+  const afterWhole = await page.evaluate(() => ({
+    tag: document.querySelector('#wholeTag').textContent,
+    resetDisabled: document.querySelector('#wholeParams .reset').disabled,
+    color: document.querySelector('#wholeParams input[type=color]').value,
+    stats: window.__dbg.stats(),
+  }));
+  assert.equal(afterWhole.tag, '已覆盖', '改颜色后标题没有变成已覆盖');
+  assert.equal(afterWhole.resetDisabled, false, '覆盖后「还原」应该可用');
+  assert.equal(afterWhole.color, '#10b981');
+  assert.equal(afterWhole.stats.rebuilds, whole.stats.rebuilds, '整件覆盖触发了场景重建');
+  assert.equal(afterWhole.stats.groups, whole.stats.groups, `整件覆盖把实例组拆了：${whole.stats.groups}→${afterWhole.stats.groups}`);
+  assert.equal(afterWhole.stats.meshes, whole.stats.meshes, '整件覆盖改了 mesh 数');
+
+  await page.click('#wholeParams .reset');
+  await sleep(300);
+  const afterReset = await page.evaluate(() => ({
+    tag: document.querySelector('#wholeTag').textContent,
+    disabled: document.querySelector('#wholeParams .reset').disabled,
+  }));
+  assert.equal(afterReset.tag, '跟随材质', '还原后标题没有回到跟随材质');
+  assert.equal(afterReset.disabled, true, '还原后「还原」应该重新禁用');
 
   /* ── 换槽位材质：不重建 ── */
   const before = await page.evaluate(() => window.__dbg.stats());
@@ -155,6 +201,25 @@ try {
   });
   assert.equal(fileOk, 'file', '"文件"材质没切上');
   await page.screenshot({ path: '.cache/material-check-file.png' });
+
+  /* ── 点开下拉即选中该槽（且不重建下拉节点，否则展开的下拉会被关掉） ── */
+  const bySelect = await page.evaluate(() => {
+    const sel = document.querySelectorAll('#card .slot select')[4];
+    sel.dataset.mark = 'keep';
+    sel.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    return {
+      slot: window.__dbg.slotFrame().slot,
+      head: document.querySelector('#slotHead').textContent,
+      on: [...document.querySelectorAll('#card .slot.on')].map((r) => Number(r.dataset.slot)),
+      same: !!document.querySelector('#card .slot select[data-mark=keep]'),
+      params: document.querySelectorAll('#card #slotParams .prow').length,
+    };
+  });
+  assert.equal(bySelect.slot, 4, `点开下拉没有选中该槽：${bySelect.slot}`);
+  assert.equal(bySelect.head, '4 号槽', `槽位标题没跟着变：${bySelect.head}`);
+  assert.deepEqual(bySelect.on, [4], `行高亮不对：${bySelect.on}`);
+  assert.equal(bySelect.same, true, '切槽时重建了下拉节点（会把正在展开的下拉关掉）');
+  assert.ok(bySelect.params > 0, '选中槽后参数区没有展开');
 
   /* ── 取消选中：卡片收起 ── */
   await page.mouse.click(1230, 690);

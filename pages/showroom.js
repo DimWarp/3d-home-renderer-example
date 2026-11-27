@@ -593,6 +593,12 @@ refreshDeps();
  * 不重建场景；调参走 `{op:'materialParams'}`：只写 uniform，滑杆实时生效。
  * 两个都不会让重建计数动。 */
 const slotEdits = new Map();      // `${itemId}:${slot}` → { kind, base, desc }
+/* 整件覆盖（库 M3-4 的 `setOverrides`）：id → { color, roughness, metalness,
+   roughEditable, base }
+   `base` 是第一次改动前记下的原值，「还原」用它。 */
+const wholeInfo = new Map();
+/* 哪些维度被整件覆盖过（只用来在标题上标「已覆盖」） */
+const wholeEdited = new Map();
 /* -1 = 没有选中任何槽。选中物件、切换物件、卡片每次展开都回到 -1：
    槽位是「我要编辑哪一块」的显式动作，不该由上一次的残留决定。 */
 let activeSlot = -1;
@@ -698,6 +704,9 @@ const onSlotChange = (item, asset, i, select) => {
   slotEdits.set(`${item.id}:${i}`, entry);
   activeSlot = i;
   applySlotMaterial(item, i, entry);
+  /* 换槽位材质会重建这一件的材质，覆盖值（在旧材质/旧实例属性上）随之丢掉。
+     整件覆盖是"这一件的意图"，重建后再接一遍，别让用户刚调好的颜色消失。 */
+  reapplyWhole(item);
   renderCard();
 };
 
@@ -825,6 +834,141 @@ function renderSlotParams(item, asset, i) {
   }
 }
 
+/* ── 整件覆盖（库 M3-4 的 `setOverrides`）──────────────────────────────
+ *
+ * 槽位是「某一块」，整件是「这个物件」。库的逐实例参数天生是整件粒度的：
+ * 一个实例只有一个颜色/粗糙度/金属度，所以这块面板不问「第几槽」。
+ * 好处是它写 `instanceColor` / `aSurf` 属性 —— 拖滑杆不拆组、不重建、不重编译。
+ *
+ * 两个必须记住的边界：
+ * - **粗糙度对有程序化基底的材质无效**。基底在 shader 里直接 `roughnessFactor = h3dRough`，
+ *   材质上那个数根本不参与，覆盖它不会有任何反应 —— 这种件索性禁用这一行，不装作能调。
+ * - **库没有"撤销覆盖"**：覆盖写的是实例属性，清不掉。所以「还原」是把第一次改动前
+ *   记下的原值再覆盖回去（多槽不同色时，原值取 0 号槽）。
+ */
+
+/** 这件在整件覆盖里的初值（第一次问就记下来，之后复用） */
+const wholeInfoOf = (item, asset) => {
+  const hit = wholeInfo.get(item.id);
+  if (hit) return hit;
+  const slots = Math.max(1, asset.slots);
+  const entries = Array.from({ length: slots }, (_, i) => slotEntry(item, asset, i));
+  const first = entries[0] ?? { kind: 'none', desc: null };
+  const d = first.desc ?? {};
+  const pbr = d.pbr ?? {};
+  const color = pbr.color ?? d.surface?.colors?.[0] ?? '#cccccc';
+  const roughness = typeof pbr.roughness === 'number' ? pbr.roughness : 1;
+  const metalness = typeof pbr.metalness === 'number' ? pbr.metalness : 0;
+  const info = {
+    color,
+    roughness,
+    metalness,
+    /* 有一个槽是基底，粗糙度就不归材质管 —— 整件也一起锁 */
+    roughEditable: entries.every((e) => e.kind !== 'base'),
+    base: { color, roughness, metalness },
+  };
+  wholeInfo.set(item.id, info);
+  return info;
+};
+
+const setWholeTag = (item) => {
+  const on = (wholeEdited.get(item.id)?.size ?? 0) > 0;
+  const tag = cardEl.querySelector('#wholeTag');
+  if (tag) {
+    tag.textContent = on ? '已覆盖' : '跟随材质';
+    tag.classList.toggle('on', on);
+  }
+  /* 「还原」跟着一起开关：没覆盖过就没什么可还原的 */
+  const reset = cardEl.querySelector('#wholeParams .reset');
+  if (reset) reset.disabled = !on;
+};
+
+/** 提交一次整件覆盖；只传改到的那一维，其余留给库（undefined = 不动） */
+const applyWhole = (item, params) => {
+  renderer.setOverrides([{ id: item.id, params }]);
+  const set = wholeEdited.get(item.id) ?? new Set();
+  for (const k of Object.keys(params)) set.add(k);
+  wholeEdited.set(item.id, set);
+  setWholeTag(item);
+};
+
+/** 材质被重建之后，把整件覆盖再接一遍 */
+const reapplyWhole = (item) => {
+  const info = wholeInfo.get(item.id);
+  if (!info || !(wholeEdited.get(item.id)?.size ?? 0)) return;
+  renderer.setOverrides([{
+    id: item.id,
+    params: { color: info.color, roughness: info.roughness, metalness: info.metalness },
+  }]);
+};
+
+function renderWholeParams(item, asset) {
+  const host = cardEl.querySelector('#wholeParams');
+  if (!host) return;
+  host.textContent = '';
+  const info = wholeInfoOf(item, asset);
+
+  const colors = document.createElement('div');
+  colors.className = 'prow colors';
+  colors.innerHTML = `<span>颜色</span><div class="swatches one"><input type="color" value="${
+    info.color}"></div>`;
+  const picker = colors.querySelector('input');
+  picker.addEventListener('input', () => {
+    info.color = picker.value;
+    applyWhole(item, { color: picker.value });
+  });
+  host.appendChild(colors);
+
+  if (info.roughEditable) {
+    host.appendChild(rangeRow('粗糙度', info.roughness, 0, 1, 0.01, (v) => {
+      info.roughness = v;
+      applyWhole(item, { roughness: v });
+    }));
+  }
+  host.appendChild(rangeRow('金属度', info.metalness, 0, 1, 0.01, (v) => {
+    info.metalness = v;
+    applyWhole(item, { metalness: v });
+  }));
+
+  const note = document.createElement('div');
+  note.className = 'empty';
+  note.textContent = info.roughEditable
+    ? '整件一个值：多槽会统一成同一个颜色/粗糙度/金属度。'
+    : '这件用的是程序化基底，粗糙度由基底自己决定（覆盖无效），只开放颜色与金属度。';
+  host.appendChild(note);
+
+  const reset = document.createElement('button');
+  reset.type = 'button';
+  reset.className = 'reset';
+  reset.textContent = '还原为原值';
+  reset.disabled = (wholeEdited.get(item.id)?.size ?? 0) === 0;
+  reset.addEventListener('click', () => {
+    /* 库没有"撤销覆盖"，所以这里是"把原值再覆盖回去"。 */
+    Object.assign(info, info.base);
+    wholeEdited.delete(item.id);
+    renderer.setOverrides([{ id: item.id, params: { ...info.base } }]);
+    setWholeTag(item);
+    renderWholeParams(item, asset);
+  });
+  host.appendChild(reset);
+}
+
+/** 轻量切槽：只更新行高亮、标题、槽参数与黄框，**不重建下拉本身**。
+ *  点开下拉那一刻就要选中这一槽，可重建 DOM 会把正在展开的原生下拉关掉。 */
+function selectSlot(i) {
+  const it = itemsById.get(selectedId);
+  const asset = it && assets[it.asset];
+  if (!it || !asset || activeSlot === i) return;
+  activeSlot = i;
+  cardEl.querySelectorAll('.slot').forEach((row) => {
+    row.classList.toggle('on', Number(row.dataset.slot) === i);
+  });
+  const head = cardEl.querySelector('#slotHead');
+  if (head) head.textContent = `${i} 号槽`;
+  renderSlotParams(it, asset, i);
+  updateSlotBox();
+}
+
 function renderCard() {
   const it = itemsById.get(selectedId);
   const asset = it && assets[it.asset];
@@ -853,7 +997,9 @@ function renderCard() {
       <dt>位置</dt><dd data-pos>${fmtPos(proxy.matrix.toArray())}</dd>
       <dt>三角</dt><dd>${tris.toLocaleString('en-US')}</dd>
     </dl>
-    <div class="sect">材质槽<b>${activeSlot >= 0 ? `${activeSlot} 号槽` : '未选槽位'}</b></div>
+    <div class="sect">整件<b id="wholeTag">跟随材质</b></div>
+    <div id="wholeParams"></div>
+    <div class="sect">材质槽<b id="slotHead">${activeSlot >= 0 ? `${activeSlot} 号槽` : '未选槽位'}</b></div>
     ${slotsHtml}
     <div class="params" id="slotParams"></div>
     <div class="foot"><b>${it.fixed ? '固定' : '可拖动'}</b><span>${
@@ -862,6 +1008,8 @@ function renderCard() {
 
   cardEl.classList.remove('hide');
   posEl = cardEl.querySelector('[data-pos]');
+  renderWholeParams(it, asset);
+  setWholeTag(it);
   if (activeSlot >= 0) renderSlotParams(it, asset, activeSlot);
   else {
     const host = cardEl.querySelector('#slotParams');
@@ -873,12 +1021,14 @@ function renderCard() {
     const i = Number(row.dataset.slot);
     const select = row.querySelector('select');
     select.addEventListener('change', (e) => onSlotChange(it, asset, i, e.target));
-    /* 点整行都算选中这个槽；但点在 select 上不算 —— 那一下要留给下拉本身，
-       否则重建 DOM 会把刚展开的下拉关掉 */
+    /* 点开下拉的那一刻就算选中这一槽：在 pointerdown / focus 上切，此时下拉还没弹出来，
+       走轻量切槽（不重建 DOM），所以下拉照常展开 —— 之前的做法是"点 select 不算选中"，
+       因为重建整个卡片会把刚展开的下拉关掉。 */
+    select.addEventListener('pointerdown', () => selectSlot(i));
+    select.addEventListener('focus', () => selectSlot(i));
     row.addEventListener('click', (e) => {
-      if (e.target.closest('select') || activeSlot === i) return;
-      activeSlot = i;
-      renderCard();
+      if (e.target.closest('select')) return;
+      selectSlot(i);
     });
     row.title = '点这一行编辑这个槽的材质';
   });
