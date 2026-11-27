@@ -974,6 +974,41 @@ addEventListener('keydown', (e) => {
   }
 });
 
+/* ── 面板：性能分段（库 M4-4 的 stats.segments）─────────────────────
+   每段一行：中文名 + 占提交的横条 + p50/p95（右一列是 GPU，扩展不支持时是 —）。
+   数字每 20 帧刷一次（和 HUD 同节奏）。
+   分段之和 = 库内提交；它和 raf 间隔的差是 GPU 执行 + vsync + 页面自己的代码，
+   不是"哪里漏统计了"—— 这是这套数据最容易被读错的地方。 */
+const SEG_NAMES = {
+  shadow: '阴影', resize: '换画布', scene: '主渲染', ao: '接触阴影', fog: '体积雾',
+  composite: '合成', bloom: '辉光', grade: '调色', output: '输出',
+};
+const perfSect = document.createElement('div');
+perfSect.innerHTML = `
+  <div class="pgrp">性能分段（提交 / GPU）</div>
+  <div id="perfRows"></div>
+  <div class="empty">分段之和 = 库内提交；与 raf 间隔的差 = GPU + vsync + 页面代码</div>`;
+panelBody.appendChild(perfSect);
+const perfRowsEl = perfSect.querySelector('#perfRows');
+const updatePerfPanel = () => {
+  const seg = renderer.stats.segments;
+  if (!seg) { perfRowsEl.textContent = '尚无数据'; return; }
+  const sum = Object.values(seg.passes).reduce((s2, p) => s2 + Math.max(0, p.cpu.p50), 0) || 1;
+  const fmt = (w) => (w && w.samples ? `${w.p50.toFixed(2)}/${w.p95.toFixed(2)}` : '—');
+  let html = '';
+  for (const [key, p] of Object.entries(seg.passes)) {
+    const share = Math.round((Math.max(0, p.cpu.p50) / sum) * 100);
+    html += `<div class="perfrow"><span class="pl" title="${key}">${SEG_NAMES[key] ?? key}</span>`
+      + `<div class="bar"><i style="width:${share}%"></i></div>`
+      + `<span class="val">${fmt(p.cpu)}</span><span class="val gpu">${p.gpu ? fmt(p.gpu) : '—'}</span></div>`;
+  }
+  html += `<div class="perfrow"><span class="pl" title="__frame">GPU 整帧</span>`
+    + `<div class="bar"><i style="width:${seg.frame ? Math.min(100, seg.frame.p50 / 16.7 * 100) : 0}%"></i></div>`
+    + `<span class="val">${seg.frame ? fmt(seg.frame) : '—'}</span><span class="val gpu">—</span></div>`;
+  perfRowsEl.innerHTML = html;
+};
+updatePerfPanel();
+
 /* ── 右侧卡片：物件信息 + 每个材质槽的选材质与调参 ─────────────────────
  *
  * 槽位换材质走 `renderer.patch({op:'materials'})`：只换这个物件的这个槽，
@@ -1797,6 +1832,24 @@ const ftPush = (gap) => {
   ftCount = Math.min(ftCount + 1, FT_N);
 };
 const ftReset = () => { ftAt = 0; ftCount = 0; };
+/* FPS（M4-4）：库没有 raf，FPS 只能在调用者这一侧量 —— 这里就是。
+   预算自适应：以 p50 为基准 ×1.5 算"掉帧"，120/144Hz 的屏幕不吃亏。 */
+const ftBudget = () => Math.max(8, ftPct(0.5) * 1.5);
+const ftAvg = () => {
+  if (!ftCount) return 0;
+  let sum = 0;
+  for (let i = 0; i < ftCount; i++) sum += ftMs[i];
+  return sum / ftCount;
+};
+const ftInstant = () => {
+  const last = ftCount ? ftMs[(ftAt - 1 + FT_N) % FT_N] : 0;
+  return last > 0 ? 1000 / last : 0;
+};
+const ftDrops = () => {
+  let n = 0;
+  for (let i = 0; i < ftCount; i++) if (ftMs[i] > ftBudget()) n++;
+  return n;
+};
 
 let frames = 0;
 const clock = new THREE.Clock();
@@ -1808,11 +1861,13 @@ const loop = () => {
   renderer.render(clock.getDelta());
   updateSelectionUi();
   if (++frames % 20 === 0) {
+    updatePerfPanel();
     const s = renderer.stats;
     hud.textContent = `客厅 + 书房 · 物件 ${s.items} → mesh ${s.meshes}（实例组 ${s.groups}，${s.instances} 件）· 材质 ${s.materials} · draw ${s.drawCalls}\n`
       + `三角 ${s.triangles} · 重建 ${s.rebuilds} · 告警 ${warnings.length}\n`
       + `帧 p50 ${ftPct(0.5).toFixed(1)}ms · p95 ${ftPct(0.95).toFixed(1)}ms`
       + `（库内 ${s.frame.p95.toFixed(2)}ms / ${s.frame.samples} 帧）\n`
+      + `fps ${ftInstant().toFixed(0)} · 均 ${ftAvg().toFixed(1)} · 掉帧 ${ftDrops()}/${ftCount}\n`
       + `选中 ${selectedId ? (labels.get(selectedId) ?? selectedId) : '无'} · ${
         drag ? '拖动中' : '点击选中，再次按住可拖动'}`;
   }
@@ -1899,6 +1954,7 @@ window.__dbg = {
     visible: selRoot.visible,
     w: lastBox?.w ?? 0, h: lastBox?.h ?? 0, x: lastBox?.x ?? 0, y: lastBox?.y ?? 0,
   }),
+  frameSeg: () => renderer.stats.segments,
   overlay: () => ({
     children: renderer.overlay.children.length,
     visible: selRoot.visible,

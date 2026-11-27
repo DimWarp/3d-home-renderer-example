@@ -39,6 +39,7 @@ const measure = async (q) => {
   await page.evaluate(() => window.__dbg.resetFrameTimes());
   await new Promise((r) => setTimeout(r, 3000));
   const ft = await page.evaluate(() => window.__dbg.frameTimes());
+  const seg = await page.evaluate(() => window.__dbg.frameSeg());
   const draws = await page.evaluate(async () => {
     const out = [];
     for (let i = 0; i < 12; i++) {
@@ -48,7 +49,7 @@ const measure = async (q) => {
     return { max: Math.max(...out), min: Math.min(...out) };
   });
   await page.close();
-  return { ft, draws, errors };
+  return { ft, draws, seg, errors };
 };
 
 try {
@@ -65,6 +66,25 @@ try {
      低档省的是"多数帧"。拿 max 比会得出"一点没省"的错觉。 */
   assert.ok(low.draws.min < base.draws.min,
     `低档没有更省：draw min ${low.draws.min} vs ${base.draws.min}`);
+
+  /* ── 分段守恒（M4-4）：同一帧里，各段之和必须 ≈ 包住 composer.render 的外框 ──
+     只在 last 上验：各段的 p50 来自不同的帧子集（shadow 节流帧根本不进窗口），
+     p50 相加 ≠ 总提交的 p50 —— 那不是漏记，是口径。 */
+  for (const [name, r] of [['默认', base], ['?q=low', low]]) {
+    assert.ok(r.seg, `${name} stats.segments 为空`);
+    const segs = r.seg.last.segments;
+    const sum = Object.values(segs).reduce((acc, v) => acc + v, 0);
+    const tol = Math.max(0.3, r.seg.last.submit * 0.15);
+    assert.ok(Math.abs(sum - r.seg.last.submit) <= tol,
+      `${name} 分段之和 ${sum.toFixed(2)}ms ≠ 外框 ${r.seg.last.submit.toFixed(2)}ms（分段漏记）`);
+    const cols = Object.entries(r.seg.passes)
+      .map(([k, p]) => `${k} ${p.cpu.p50.toFixed(2)}${p.gpu ? `/${p.gpu.p50.toFixed(2)}` : ''}`)
+      .join(' · ');
+    console.log(`[perf] ${name} 分段 p50 提交/GPU(ms): ${cols}`
+      + ` · GPU 整帧 ${r.seg.frame ? r.seg.frame.p50.toFixed(2) : '—'}`
+      + ` · 同帧之和/外框 ${sum.toFixed(2)}/${r.seg.last.submit.toFixed(2)}`
+      + ` · 扩展 ${r.seg.gpu ? '有' : '无'}`);
+  }
 
   console.log(`[perf] ok  raf p50 ${base.ft.p50.toFixed(1)} / p95 ${base.ft.p95.toFixed(1)} / max ${base.ft.max.toFixed(1)} ms`
     + ` · 库内 p95 ${base.ft.lib.p95.toFixed(2)}ms`);
