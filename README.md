@@ -140,7 +140,8 @@ pages/     四个页面（一页一用例）
 scenes/    IR 数据（M1-3 起）
 baseline/  views.json（机位契约）；*.png 为临时基线，不入库
 legacy/    冻结的参考场景 + sha256 指纹
-tools/     capture / compare / verify / freeze-scene / editor-check / scale-check / vite-editor-fs（编辑器落盘接口）
+tools/     capture / compare / verify / freeze-scene / editor-check / scale-check /
+           msaa-check（MSAA 档位有效性：中间过渡像素定量断言）/ vite-editor-fs（编辑器落盘接口）
 docs/      coverage.md（覆盖矩阵）/ design.md（怎么拍、怎么判）
 ```
 

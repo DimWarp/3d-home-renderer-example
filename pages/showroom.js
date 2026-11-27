@@ -1967,6 +1967,8 @@ window.__dbg = {
   }),
   frameSeg: () => renderer.stats.segments,
   setStats: (opts) => renderer.setStats(opts),
+  setPipeline: (patch) => renderer.setPipeline(patch),
+  describe: () => renderer.describe(),
   overlay: () => ({
     children: renderer.overlay.children.length,
     visible: selRoot.visible,
