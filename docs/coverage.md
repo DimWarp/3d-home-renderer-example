@@ -63,6 +63,8 @@
 | `units:'mm'` + `up:'z'` | edge-cases | 与 m+Y-up 版并排，人审尺寸一致 |
 | `asset.kind:'skinned'`（v2） | — | v1 不做：家装无角色，且无素材样本 |
 | `asset.uvMeters` | interior | 木纹条状方向一致；缺省时看 warning |
+| `textures` + `material.map` / `pbr.normal` / `pbr.orm` | showroom | 沙发/单椅用 GLB 原贴图；数值：`stats.textures` > 0、换场景回落 |
+| `texture.size` 缺省不推算 | showroom | 文件材质不设 `size` → 布纹不被重复、无接缝 |
 | `asset.normalFlipY` | edge-cases | 法线朝下时表面是否发黑 |
 | `asset.lods`（仅阴影） | perf | 数值：阴影 pass 三角数下降 |
 | `item.pivot` | interior | 门绕铰链开，不飞出去 |

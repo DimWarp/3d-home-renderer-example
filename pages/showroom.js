@@ -70,24 +70,63 @@ function matrixOf(p) {
  */
 const loader = new GLTFLoader();
 
+/* GLB 自带的贴图：登记成 `ir.textures` 的 id，交给库托管（所有权随之移交，
+   换场景就由库释放）。GLTFLoader 已经把色彩空间/包裹设对了，所以这里只给
+   `source` —— 一个属性都不覆盖。 */
+const textures = {};
+const texIdByTexture = new Map();
+const texId = (t) => {
+  if (!t) return null;
+  let id = texIdByTexture.get(t);
+  if (!id) {
+    id = `tex-${texIdByTexture.size}`;
+    texIdByTexture.set(t, id);
+    textures[id] = { source: t };
+  }
+  return id;
+};
+
 async function loadGlb(desc) {
   const gltf = await loader.loadAsync(`../assets/${desc.file}`);
   gltf.scene.updateMatrixWorld(true);
 
   const parts = [];
-  /* 每个 primitive 自带的材质：下拉里的"文件"就是它。
-     库不支持贴图，所以只取颜色/粗糙/金属度，作为近似；贴图丢掉。 */
+  /* 每个 primitive 自带的材质：下拉里的"文件"就是它，贴图原样用。
+     glTF 的 metallicRoughness 与 occlusion 通常是同一张图（ORM 打包），
+     所以按 `orm` 一张喂三槽，剩下的不与它重合的 AO 才单独给。 */
   const fileMats = [];
   gltf.scene.traverse((o) => {
     if (!o.isMesh) return;
     const src = Array.isArray(o.material) ? o.material[0] : o.material;
-    fileMats.push(src ? {
+    if (!src) { fileMats.push(null); return; }
+    const ormSrc = src.roughnessMap ?? src.metalnessMap ?? null;
+    const aoStrength = typeof src.aoMapIntensity === 'number' ? src.aoMapIntensity : 1;
+    fileMats.push({
+      /* 注意层级：IR 里只有 `map` 在材质顶层，法线/ORM/AO/自发光都在 `pbr` 里面 */
+      map: texId(src.map),
       pbr: {
         color: `#${src.color ? src.color.getHexString() : 'cccccc'}`,
+        tint: 'multiply',
         roughness: typeof src.roughness === 'number' ? src.roughness : 1,
         metalness: typeof src.metalness === 'number' ? src.metalness : 0,
+        normal: src.normalMap ? {
+          map: texId(src.normalMap),
+          /* glTF 是 OpenGL 朝上；加载器若已经翻过（normalScale.y < 0），翻回来交给库的 flipY */
+          scale: Math.abs(src.normalScale?.y ?? 1),
+          flipY: (src.normalScale?.y ?? 1) < 0,
+        } : null,
+        orm: ormSrc ? { map: texId(ormSrc), aoStrength } : null,
+        ao: src.aoMap && src.aoMap !== ormSrc ? { map: texId(src.aoMap), strength: aoStrength } : null,
+        emissive: src.emissiveMap ? {
+          color: `#${src.emissive ? src.emissive.getHexString() : '000000'}`,
+          map: texId(src.emissiveMap),
+          intensity: typeof src.emissiveIntensity === 'number' ? src.emissiveIntensity : 1,
+        } : null,
+        alpha: src.transparent ? 'blend' : (src.alphaTest > 0 ? 'mask' : 'opaque'),
+        alphaCutoff: src.alphaTest > 0 ? src.alphaTest : 0.5,
+        doubleSided: src.side === THREE.DoubleSide,
       },
-    } : null);
+    });
     let g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
     g.applyMatrix4(o.matrixWorld);
     if (!g.getAttribute('normal')) g.computeVertexNormals();
@@ -174,23 +213,39 @@ for (const [id, d] of Object.entries(spec.glb)) {
   assets[id] = await loadGlb(d);
 }
 
+/* GLB 的"文件"材质也登记成 IR 材质：这样物件能像引用内建材质一样引用它，
+   一个 `materials: ['file']` 就表示"这个物件的每个槽都用 GLB 原材质"。 */
+const materials = { ...spec.materials };
+const fileMaterialIds = new Set();
+for (const [aid, a] of Object.entries(assets)) {
+  (a.fileMats ?? []).forEach((fm, i) => {
+    if (!fm) return;
+    const id = `file-${aid}-${i}`;
+    materials[id] = fm;
+    fileMaterialIds.add(id);
+  });
+}
+const isFileAlias = (v) => v === 'file';
+
 const ir = {
   version: 1,
   units: 'm',
   up: 'y',
   assets,
-  materials: spec.materials,
+  materials,
+  textures,
   items: spec.items.map((p) => {
     const slots = assets[p.asset]?.slots ?? 1;
-    const materials = Array.from({ length: slots }, (_, i) => {
+    const slotMats = Array.from({ length: slots }, (_, i) => {
       const list = p.materials ?? [];
-      return list.length ? list[Math.min(i, list.length - 1)] : null;
+      const v = list.length ? list[Math.min(i, list.length - 1)] : null;
+      return isFileAlias(v) ? `file-${p.asset}-${i}` : v;
     });
     return {
       id: p.id,
       asset: p.asset,
       matrix: matrixOf(p),
-      materials,
+      materials: slotMats,
       fixed: p.fixed === true,
       renderState: p.renderState ?? {},
     };
@@ -564,7 +619,10 @@ const slotEntry = (item, asset, i) => {
   const mid = item.materials[i];
   const raw = mid ? ir.materials[mid] : null;
   let entry;
-  if (raw) {
+  if (raw && mid && fileMaterialIds.has(mid)) {
+    /* 文件材质：贴图与参数原样来自 GLB，不当内建基底处理 */
+    entry = { kind: 'file', base: null, desc: deepClone(raw) };
+  } else if (raw) {
     const base = raw.base ?? 'generic';
     entry = { kind: 'base', base, desc: deepClone(raw) };
   } else if (asset.fileMats?.[i]) {
@@ -688,7 +746,15 @@ function renderSlotParams(item, asset, i) {
     }));
     const note = document.createElement('div');
     note.className = 'empty';
-    note.textContent = '文件材质只取颜色与粗糙度：库暂不支持贴图。';
+    const maps = [
+      entry.desc.map ? '颜色' : null,
+      pbr.normal ? '法线' : null,
+      pbr.orm ? 'ORM' : null,
+      pbr.emissive?.map ? '自发光' : null,
+    ].filter(Boolean);
+    note.textContent = maps.length
+      ? `贴图取自 GLB 原文件：${maps.join(' / ')}。下面两个是乘数。`
+      : '这件资产的 GLB 没有贴图，只有平色与粗糙度。';
     host.appendChild(note);
     return;
   }

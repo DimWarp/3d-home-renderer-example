@@ -98,13 +98,16 @@ try {
       options: sels[0] ? [...sels[0].options].map((o) => o.textContent) : [],
       params: document.querySelectorAll('#card #slotParams .prow').length,
       tag: document.querySelectorAll('#sel-tag').length,
+      note: document.querySelector('#card #slotParams .empty')?.textContent ?? '',
     };
   });
   assert.equal(card.slots, 6, `沙发应该有 6 个材质槽，实际 ${card.slots}`);
   assert.ok(card.options.includes('文件'), '下拉里没有"文件"');
   assert.ok(card.options.includes('无'), '下拉里没有"无"');
   assert.ok(card.options.includes('橡木'), '下拉里没有内建材质');
-  assert.ok(card.params >= 4, `槽位参数太少：${card.params}`);
+  assert.ok(card.params >= 2, `槽位参数太少：${card.params}`);
+  /* 沙发的 0 号槽默认是「文件」材质（GLB 原贴图），现在不是"只有颜色/粗糙度"了 */
+  assert.ok(/贴图取自 GLB/.test(card.note), `文件材质说明不对：${card.note}`);
   assert.equal(card.tag, 0, '选框上方的名称标签应该已经去掉');
 
   /* ── 换槽位材质：不重建 ── */

@@ -640,7 +640,7 @@
       ],
       "slots": 6,
       "materials": [
-        "sofa-boucle"
+        "file"
       ],
       "label": "三人沙发"
     },
@@ -683,7 +683,7 @@
       ],
       "slots": 1,
       "materials": [
-        "sofa-boucle"
+        "file"
       ],
       "label": "客厅单椅"
     },
@@ -882,7 +882,7 @@
       ],
       "slots": 1,
       "materials": [
-        "sofa-boucle"
+        "file"
       ],
       "label": "书房椅子"
     },
