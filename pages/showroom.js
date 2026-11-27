@@ -189,6 +189,7 @@ const ir = {
 /* 拾取代理：库不做 pick，调用者自己拿 IR 的 bounds + matrix 建隐形盒。
    拖的是代理，最终只把新矩阵写回库，不把代理加进库场景。 */
 const pickables = [];
+const proxies = new Map();
 for (const p of ir.items) {
   /* 壳体固定：地板、墙、窗、门洞不参与拾取，也不允许拖动。
      拾取代理只给可移动家具建。 */
@@ -207,6 +208,7 @@ for (const p of ir.items) {
   proxy.matrix.fromArray(p.matrix);
   proxy.updateMatrixWorld(true);
   pickables.push(proxy);
+  proxies.set(p.id, proxy);
 }
 
 const renderer = new HomeRenderer(canvas);
@@ -235,13 +237,219 @@ const resize = () => {
 resize();
 addEventListener('resize', resize);
 
+/* ── 选中高亮 + 信息卡片 ─────────────────────────────────────────────
+ *
+ * 这一块**完全在调用者侧**，库一行没改。原因是能力边界：
+ * describe().capabilities 里 selection = 0、overlay = 0，库也不暴露内部场景，
+ * 所以既没有"给某个 item 加轮廓"的接口，也没有把额外对象塞进渲染流程的办法。
+ *
+ * 于是高亮做成**屏幕空间选框**：把选中物件的包围盒八个角投影到屏幕，画一组角标。
+ *   · 不往库里塞对象，不触发重建，解耦关系不动
+ *   · 物件被沙发挡住时选框照样可见（世界空间的轮廓反而会看不见）
+ *   · 代价：它不是"物件本身发光"。要后者得给库加 selection 通道（M3 的
+ *     setSelection + 轮廓 pass），那属于库的里程碑，需要单独拍板。
+ */
+const selSvg = document.getElementById('sel');
+const selTag = document.getElementById('sel-tag');
+const cardEl = document.getElementById('card');
+const SVGNS = 'http://www.w3.org/2000/svg';
+
+const selFrame = document.createElementNS(SVGNS, 'rect');
+selFrame.setAttribute('class', 'frame');
+const selCorners = Array.from({ length: 4 }, () => {
+  const p = document.createElementNS(SVGNS, 'path');
+  p.setAttribute('class', 'corner');
+  return p;
+});
+selSvg.append(selFrame, ...selCorners);
+
+const BASE_NAMES = {
+  oak: '橡木', walnut: '胡桃木', darkwood: '深色木', whiteoak: '白橡',
+  plaster: '石灰洗', limewash: '石灰洗', clay: '黏土涂料', paint: '乳胶漆',
+  boucle: '圈绒', rug: '短绒', shortpile: '短绒', fabric: '织物',
+  linen: '亚麻', velvet: '丝绒', generic: '纯色',
+};
+
+const itemsById = new Map(ir.items.map((it) => [it.id, it]));
+const labels = new Map(spec.items.map((it) => [it.id, it.label ?? it.id]));
+
+let selectedId = null;
+let posEl = null;
+
+const setSelected = (id) => {
+  if (id === selectedId) return;
+  selectedId = id;
+  posEl = null;
+  if (id == null) {
+    selSvg.classList.add('hide');
+    selTag.classList.add('hide');
+    cardEl.classList.add('hide');
+    return;
+  }
+  renderCard();
+};
+
+const materialChips = (item) => {
+  const out = [];
+  for (const mid of item.materials) {
+    const m = mid ? ir.materials[mid] : null;
+    if (!m) continue;
+    const base = m.base ?? 'generic';
+    const color = m.surface?.colors?.[0] ?? m.pbr?.color ?? '#8a8f98';
+    if (out.some((x) => x.base === base && x.color === color)) continue;
+    out.push({ base, color, name: BASE_NAMES[base] ?? base, pattern: m.pattern?.kind });
+  }
+  return out;
+};
+
+/** 世界尺寸：局部包围盒 × 矩阵各轴缩放 */
+const worldSize = (matrixArr, b) => {
+  const m = new THREE.Matrix4().fromArray(matrixArr);
+  const s = [0, 0, 0].map((_, i) => new THREE.Vector3().setFromMatrixColumn(m, i).length());
+  return [0, 1, 2].map((i) => Math.abs(b[1][i] - b[0][i]) * s[i]);
+};
+
+const fmtPos = (matrixArr) => {
+  const p = new THREE.Vector3().setFromMatrixPosition(new THREE.Matrix4().fromArray(matrixArr));
+  return `${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}`;
+};
+
+function renderCard() {
+  const it = itemsById.get(selectedId);
+  const asset = it && assets[it.asset];
+  if (!it || !asset) return;
+
+  const proxy = proxies.get(selectedId);
+  const size = worldSize(proxy.matrix.toArray(), asset.bounds);
+  const tris = Math.round((asset.geometry.getAttribute('position')?.count ?? 0) / 3);
+  const chips = materialChips(it);
+  const isGlb = Boolean(spec.glb[it.asset]);
+  const pattern = chips.find((c) => c.pattern)?.pattern;
+
+  cardEl.innerHTML = `
+    <div class="hd"><span class="nm">${labels.get(it.id) ?? it.id}</span><span class="id">${it.id}</span></div>
+    <div class="sub">${isGlb ? '外部 GLB' : '程序化几何'} · ${asset.slots} 个材质槽${
+      it.fixed ? ' · 固定壳体' : ''
+    }</div>
+    <dl>
+      <dt>尺寸</dt><dd>${size.map((v) => v.toFixed(2)).join(' × ')} m</dd>
+      <dt>位置</dt><dd data-pos>${fmtPos(proxy.matrix.toArray())}</dd>
+      <dt>三角</dt><dd>${tris.toLocaleString('en-US')}</dd>
+      <dt>材质</dt><dd class="mat">${chips.map((c) => `<i><span class="sw" style="background:${c.color}"></span>${
+        c.name}${c.pattern ? ` · ${c.pattern === 'plank' ? '板条拼' : '方砖拼'}` : ''
+      }</i>`).join('') || '—'}</dd>
+    </dl>
+    <div class="foot"><b>${it.fixed ? '固定' : '可拖动'}</b><span>${
+      it.fixed ? '壳体不参与选中' : '按住拖动 · 点空白取消'
+    }</span></div>`;
+  cardEl.classList.remove('hide');
+  selSvg.classList.remove('hide');
+  selTag.classList.remove('hide');
+  posEl = cardEl.querySelector('[data-pos]');
+}
+
+/* 选框：每帧跟着相机和矩阵走，拖动物件时也跟得上 */
+const _v = new THREE.Vector3();
+const _w = new THREE.Vector3();
+const _inv = new THREE.Matrix4();
+
+/* 直接投 AABB 的八个角，透视下前下角会被拉到很低，框套得比家具大一圈。
+   改成先在局部空间取 26 个方向的极值点（近似凸包），只投这些点：
+   对凸出部分贴合得多，成本是每件资产加载时一遍顶点扫描，之后每帧 26 次投影。 */
+const HULL_DIRS = [];
+for (let x = -1; x <= 1; x++) {
+  for (let y = -1; y <= 1; y++) {
+    for (let z = -1; z <= 1; z++) {
+      if (x || y || z) HULL_DIRS.push(new THREE.Vector3(x, y, z).normalize());
+    }
+  }
+}
+
+const hullCache = new Map();
+function hullPoints(id, geometry) {
+  if (hullCache.has(id)) return hullCache.get(id);
+  const pos = geometry.getAttribute('position');
+  const best = new Array(HULL_DIRS.length).fill(-Infinity);
+  const pts = new Array(HULL_DIRS.length).fill(null);
+  const v = new THREE.Vector3();
+  const stride = Math.max(1, Math.floor(pos.count / 24000));
+  for (let i = 0; i < pos.count; i += stride) {
+    v.fromBufferAttribute(pos, i);
+    for (let d = 0; d < HULL_DIRS.length; d++) {
+      const t = v.dot(HULL_DIRS[d]);
+      if (t > best[d]) { best[d] = t; pts[d] = v.clone(); }
+    }
+  }
+  const out = pts.filter(Boolean);
+  hullCache.set(id, out);
+  return out;
+}
+
+function updateSelectionUi() {
+  if (selectedId == null) return;
+  const proxy = proxies.get(selectedId);
+  const item = itemsById.get(selectedId);
+  const asset = proxy && item && assets[item.asset];
+  if (!proxy || !asset) return;
+
+  const pts = hullPoints(selectedId, asset.geometry);
+  const m = proxy.matrix;
+  _inv.copy(camera.matrixWorldInverse);
+  const W = canvas.clientWidth || 1;
+  const H = canvas.clientHeight || 1;
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let front = 0;
+  for (const pt of pts) {
+    _v.copy(pt).applyMatrix4(m);
+    _w.copy(_v).applyMatrix4(_inv);
+    if (_w.z > -camera.near) continue;      // 在相机背后，别投影
+    front++;
+    _v.project(camera);
+    const x = (_v.x * 0.5 + 0.5) * W;
+    const y = (-_v.y * 0.5 + 0.5) * H;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  if (!front || minX > maxX) { selSvg.classList.add('hide'); selTag.classList.add('hide'); return; }
+  selSvg.classList.remove('hide');
+  selTag.classList.remove('hide');
+
+  const w = Math.max(2, maxX - minX);
+  const h = Math.max(2, maxY - minY);
+  selFrame.setAttribute('x', minX.toFixed(1));
+  selFrame.setAttribute('y', minY.toFixed(1));
+  selFrame.setAttribute('width', w.toFixed(1));
+  selFrame.setAttribute('height', h.toFixed(1));
+
+  const L = Math.min(16, w * 0.35, h * 0.35);
+  const p = [
+    `M${minX},${minY + L}L${minX},${minY}L${minX + L},${minY}`,
+    `M${maxX - L},${minY}L${maxX},${minY}L${maxX},${minY + L}`,
+    `M${maxX},${maxY - L}L${maxX},${maxY}L${maxX - L},${maxY}`,
+    `M${minX + L},${maxY}L${minX},${maxY}L${minX},${maxY - L}`,
+  ];
+  for (const [i, c] of selCorners.entries()) c.setAttribute('d', p[i]);
+
+  /* 标签压在选框上沿；顶到屏幕边缘就翻到框内 */
+  const above = minY > 30;
+  selTag.style.left = `${Math.min(Math.max((minX + maxX) / 2, 40), W - 40).toFixed(1)}px`;
+  selTag.style.top = `${(above ? minY - 4 : minY + 14).toFixed(1)}px`;
+  selTag.style.transform = above ? 'translate(-50%,-100%)' : 'translate(-50%,0)';
+  selTag.textContent = labels.get(selectedId) ?? selectedId;
+
+  if (posEl) posEl.textContent = fmtPos(proxy.matrix.toArray());
+}
+
+
 /* ── 物件拖动：先点选，再按住已选中的物件拖 ─────────────────────
    交互属于调用者：库不做 pick，也不保存选中态。
    第一次点击只把 id 设为选中；第二次在同一个物件上按下才进入拖动。
    点空白处取消选中。 */
 const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
-let selectedId = null;
 let drag = null;
 let pointerMode = null;      // 'select' | 'drag'
 
@@ -256,7 +464,7 @@ canvas.addEventListener('pointerdown', (e) => {
   setRay(e);
   const hit = raycaster.intersectObjects(pickables, false)[0];
   if (!hit) {
-    selectedId = null;
+    setSelected(null);
     pointerMode = null;
     return;
   }
@@ -264,7 +472,7 @@ canvas.addEventListener('pointerdown', (e) => {
   const proxy = hit.object;
   /* 先选中：这一次按下不拖 */
   if (selectedId !== proxy.name) {
-    selectedId = proxy.name;
+    setSelected(proxy.name);
     pointerMode = 'select';
     drag = null;
     controls.enabled = false;
@@ -281,13 +489,20 @@ canvas.addEventListener('pointerdown', (e) => {
 
   drag = { id: proxy.name, proxy, startMatrix, startPoint, plane };
   pointerMode = 'drag';
+  canvas.style.cursor = 'grabbing';
   renderer.beginInteractive();
   controls.enabled = false;
   canvas.setPointerCapture(e.pointerId);
 }, true);
 
 canvas.addEventListener('pointermove', (e) => {
-  if (!drag) return;
+  if (!drag) {
+    /* 悬停反馈：能拖的显示抓手，已选中的显示"可抓"，其余指针 */
+    setRay(e);
+    const hit = raycaster.intersectObjects(pickables, false)[0];
+    canvas.style.cursor = !hit ? 'default' : (hit.object.name === selectedId ? 'grab' : 'pointer');
+    return;
+  }
   setRay(e);
   const hit = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(drag.plane, hit)) return;
@@ -302,6 +517,7 @@ const endPointer = (e) => {
   if (!pointerMode) return;
   if (drag) renderer.endInteractive();
   controls.enabled = true;
+  canvas.style.cursor = 'default';
   if (e?.pointerId != null && canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
   drag = null;
   pointerMode = null;
@@ -314,11 +530,13 @@ const clock = new THREE.Clock();
 const loop = () => {
   controls.update();
   renderer.render(clock.getDelta());
+  updateSelectionUi();
   if (++frames % 20 === 0) {
     const s = renderer.stats;
     hud.textContent = `客厅 + 书房 · meshes ${s.meshes} · 材质 ${s.materials} · 灯 ${s.lights} · draw ${s.drawCalls}\n`
       + `三角 ${s.triangles} · 重建 ${s.rebuilds} · 告警 ${warnings.length}\n`
-      + `选中 ${selectedId ?? '无'} · ${drag ? '拖动中' : '点击选中，再次按住可拖动'}`;
+      + `选中 ${selectedId ? (labels.get(selectedId) ?? selectedId) : '无'} · ${
+        drag ? '拖动中' : '点击选中，再次按住可拖动'}`;
   }
   requestAnimationFrame(loop);
 };
@@ -334,5 +552,15 @@ window.__dbg = {
   stats: () => renderer.stats,
   drag: () => Boolean(drag),
   selected: () => selectedId,
+  select: (id) => { setSelected(id); updateSelectionUi(); },
+  card: () => ({
+    visible: !cardEl.classList.contains('hide'),
+    text: cardEl.textContent.replace(/\s+/g, ' ').trim(),
+    pos: posEl?.textContent ?? null,
+  }),
+  frame: () => {
+    const r = selFrame.getBoundingClientRect();
+    return { visible: !selSvg.classList.contains('hide'), w: r.width, h: r.height, x: r.x, y: r.y };
+  },
   renderer: null,
 };

@@ -39,19 +39,31 @@ try {
 
   /* 第一次点击只选中，不应产生拖动 */
   await page.mouse.click(pt.x, pt.y);
-  await new Promise(r => setTimeout(r, 120));
+  await new Promise(r => setTimeout(r, 200));
   const selected = await page.evaluate(() => window.__dbg.selected());
   assert.equal(selected, 'sofa', '第一次点击没有选中沙发');
   assert.equal(await page.evaluate(() => window.__dbg.drag()), false, '第一次点击就进入了拖动');
 
+  /* 选中态要有可见反馈：选框 + 信息卡片 */
+  const ui = await page.evaluate(() => ({ card: window.__dbg.card(), frame: window.__dbg.frame() }));
+  assert.equal(ui.card.visible, true, '选中后信息卡片没有出现');
+  assert.ok(ui.card.text.includes('三人沙发'), `卡片里没有物件名：${ui.card.text}`);
+  assert.ok(ui.card.text.includes('圈绒'), `卡片里没有材质信息：${ui.card.text}`);
+  assert.ok(ui.card.text.includes('可拖动'), '卡片里没有可拖动状态');
+  assert.equal(ui.frame.visible, true, '选中后没有出现高亮选框');
+  assert.ok(ui.frame.w > 40 && ui.frame.h > 20, `选框太小：${ui.frame.w}×${ui.frame.h}`);
+
   const before = await page.evaluate(() => window.__dbg.stats());
+  const posBefore = ui.card.pos;
   await page.screenshot({ path: '.cache/drag-before.png' });
 
   /* 第二次按住已选中的物件，才进入拖动 */
   await page.mouse.move(pt.x, pt.y);
   await page.mouse.down();
   await page.mouse.move(pt.x + 80, pt.y + 20, { steps: 10 });
-  const during = await page.evaluate(() => ({ drag: window.__dbg.drag(), stats: window.__dbg.stats() }));
+  const during = await page.evaluate(() => ({
+    drag: window.__dbg.drag(), stats: window.__dbg.stats(), card: window.__dbg.card(),
+  }));
   await page.mouse.up();
   const after = await page.evaluate(() => ({ drag: window.__dbg.drag(), stats: window.__dbg.stats() }));
   await page.screenshot({ path: '.cache/drag-after.png' });
@@ -59,10 +71,21 @@ try {
   assert.deepEqual(errors, [], `页面错误：${errors.join('; ')}`);
   assert.equal(during.drag, true, '第二次 pointerdown 没有进入拖动');
   assert.equal(after.drag, false, 'pointerup 没有结束拖动');
+  assert.notEqual(during.card.pos, posBefore, '拖动时卡片里的位置没有跟着更新');
   assert.equal(during.stats.rebuilds, before.rebuilds, '拖动中发生了场景重建');
   assert.equal(after.stats.rebuilds, before.rebuilds, '拖动结束后发生了场景重建');
   assert.ok(after.stats.drawCalls <= 200, `draw call ${after.stats.drawCalls} 超过 200`);
+
+  /* 点空白取消选中：卡片与选框都要收掉 */
+  await page.mouse.click(1230, 690);
+  await new Promise(r => setTimeout(r, 150));
+  const cleared = await page.evaluate(() => ({ sel: window.__dbg.selected(), card: window.__dbg.card(), frame: window.__dbg.frame() }));
+  assert.equal(cleared.sel, null, '点空白没有取消选中');
+  assert.equal(cleared.card.visible, false, '取消选中后卡片没有隐藏');
+  assert.equal(cleared.frame.visible, false, '取消选中后选框没有隐藏');
+
   console.log(`[drag] ok  rebuild ${before.rebuilds}→${after.stats.rebuilds}  draw ${after.stats.drawCalls}  at ${pt.x},${pt.y}`);
+  console.log(`[select] ok  ${ui.card.text}`);
 } finally {
   await browser.close();
 }

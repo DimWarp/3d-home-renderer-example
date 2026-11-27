@@ -23,7 +23,8 @@ import puppeteer from 'puppeteer-core';
 import { resolveBrowser, argsFor } from './browser.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const HIDE = ['#ui', '#hint'];
+/* 截图只留渲染结果：HUD 里是统计数字，统计一变基线就假性失败 */
+const HIDE = ['#ui', '#hint', '#hud', '#card', '#sel', '#sel-tag'];
 
 function parseArgs(argv) {
   const out = { _: [] };
