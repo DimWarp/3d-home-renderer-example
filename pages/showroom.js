@@ -753,9 +753,6 @@ const round4 = (v) => {
 const EPS = 1e-9;
 /** 全部 16 个分量一致（同一套输入算出来的矩阵应逐位相等，eps 只是保险） */
 const matricesEqual = (a, b) => a.elements.every((v, i) => Math.abs(v - b.elements[i]) < EPS);
-/** 只比 3×3 基（旋转+缩放），平移列不算 —— 判断"动的是不是只有位置" */
-const sameBasis = (a, b) => [0, 1, 2, 4, 5, 6, 8, 9, 10]
-  .every((i) => Math.abs(a.elements[i] - b.elements[i]) < EPS);
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-')
   .replace(/^-+|-+$/g, '').slice(0, 40) || 'asset';
 const uniqueId = (seed, taken) => {
@@ -768,7 +765,7 @@ const uniqueId = (seed, taken) => {
  * 把运行时的编辑写回 `spec`（场景 JSON 的唯一真相）。
  *
  * 三类编辑各有各的落点：
- *   · 拖动 → 从代理矩阵取 pos；旋转/缩放没变就**保留场景里写的手工值**
+ *   · 拖动 / 缩放 → 分解"作者写的"与"现在的"两份矩阵逐项对比，pos / rot / scale 哪项变了写哪项
  *   · 槽位材质 → 内建基底写成一个具名材质条目（`<item>-s<slot>`），文件材质只存乘数
  *   · 整件覆盖 → `items[].overrides`（example 自己的扩展字段，装配时再交给 setOverrides）
  *
@@ -782,25 +779,32 @@ function syncSpec() {
       const authored = new THREE.Matrix4().fromArray(matrixOf(p));
       const current = proxy.matrix;
       if (!matricesEqual(current, authored)) {
-        /* 平移：拖动只改它。旋转/缩放没变就别动 rot/scale，保留作者写的形式 */
-        const pos = new THREE.Vector3();
-        current.decompose(pos, new THREE.Quaternion(), new THREE.Vector3());
-        const posJson = [round4(pos.x), round4(pos.y), round4(pos.z)];
+        /* 分解"作者写的"和"现在的"两份矩阵逐项对比：哪项变了写哪项，
+           没变的保留原样 —— 欧拉角的等价表示不止一种（y=170° 分解出 -180/10/-180），
+           整矩阵规范化会把没动过的旋转也洗掉。 */
+        const pa = new THREE.Vector3();
+        const qa = new THREE.Quaternion();
+        const sa = new THREE.Vector3();
+        const pc = new THREE.Vector3();
+        const qc = new THREE.Quaternion();
+        const sc = new THREE.Vector3();
+        authored.decompose(pa, qa, sa);
+        current.decompose(pc, qc, sc);
+
+        const posJson = [round4(pc.x), round4(pc.y), round4(pc.z)];
         if (posJson.some((v, i) => v !== p.pos?.[i])) p.pos = posJson;
 
-        const basisSame = sameBasis(authored, current);
-        if (!basisSame) {
-          /* 旋转或缩放真的变了：整矩阵分解（本页没有旋转 UI，正常到不了这） */
-          const quat = new THREE.Quaternion();
-          const scl = new THREE.Vector3();
-          current.decompose(pos, quat, scl);
-          const eul = new THREE.Euler().setFromQuaternion(quat, 'XYZ');
-          const rot = [round4(eul.x * 180 / Math.PI), round4(eul.y * 180 / Math.PI), round4(eul.z * 180 / Math.PI)];
-          if (rot.some((v) => v !== 0)) p.rot = rot;
+        const rotA = eulerDeg(qa);
+        const rotC = eulerDeg(qc);
+        if (rotC.some((v, i) => v !== rotA[i])) {
+          if (rotC.some((v) => v !== 0)) p.rot = rotC;
           else delete p.rot;
-          const s = [round4(scl.x), round4(scl.y), round4(scl.z)];
-          if (s.every((v) => v === 1)) delete p.scale;
-          else p.scale = s;
+        }
+        const sclA = [round4(sa.x), round4(sa.y), round4(sa.z)];
+        const sclC = [round4(sc.x), round4(sc.y), round4(sc.z)];
+        if (sclC.some((v, i) => v !== sclA[i])) {
+          if (sclC.every((v) => v === 1)) delete p.scale;
+          else p.scale = sclC;
         }
       }
     }
@@ -1339,6 +1343,120 @@ function selectSlot(i) {
   updateSlotBox();
 }
 
+/* ── 缩放：输入框 + 框内左右拖动 ─────────────────────────────────────
+ *
+ * 输入框两种用法并存：直接打字（change 提交），或**按住框内左右拖**实时调
+ * （1px = 0.01，2px 起步才算拖 —— 否则一次点击就把值带走了）。
+ * 拖动用 pointer capture：鼠标移出输入框也继续生效，松手即停。
+ *
+ * 应用走 `setTransforms`（只写矩阵）：不重建、不重编译、不拆实例组 ——
+ * 实例化物件缩放其中一件就是写那一行 instanceMatrix。
+ * 保存时 `syncSpec` 从代理矩阵取回 scale，旋转/位置保留各自的原样。
+ */
+let uniformScale = true;          // 等比缩放：默认开
+const MIN_SCALE = 0.01;
+const SCALE_PER_PX = 0.01;
+let scaleDragInput = null;        // 正在拖的那个框：实时刷新它的值
+
+const clampScale = (v) => Math.max(MIN_SCALE, Math.round(v * 100) / 100);
+
+const eulerDeg = (q) => {
+  const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+  return [round4(e.x * 180 / Math.PI), round4(e.y * 180 / Math.PI), round4(e.z * 180 / Math.PI)];
+};
+
+function wireScale(item, proxy) {
+  const row = cardEl.querySelector('#scaleRow');
+  if (!row) return;
+  const inputs = [...row.querySelectorAll('input[data-axis]')];
+  const sizeEl = cardEl.querySelector('[data-size]');
+  const asset = assets[item.asset];
+
+  const curScale = () => {
+    const s = new THREE.Vector3();
+    proxy.matrix.decompose(new THREE.Vector3(), new THREE.Quaternion(), s);
+    return s;
+  };
+
+  const show = (s) => {
+    inputs.forEach((inp) => {
+      if (document.activeElement === inp && inp !== scaleDragInput) return;  // 打字中别抢
+      inp.value = (uniformScale ? s.x : s[inp.dataset.axis]).toFixed(2);
+    });
+    if (sizeEl && asset) {
+      sizeEl.textContent = `${worldSize(proxy.matrix.toArray(), asset.bounds).map((v) => v.toFixed(2)).join(' × ')} m`;
+    }
+  };
+
+  const apply = (sx, sy, sz) => {
+    const p = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    proxy.matrix.decompose(p, q, new THREE.Vector3());
+    const m = new THREE.Matrix4().compose(p, q, new THREE.Vector3(sx, sy, sz));
+    proxy.matrix.copy(m);
+    /* 拾取代理不在场景图里，没人替它更新矩阵World —— 拖动那块的坑在这里同样成立 */
+    proxy.updateMatrixWorld(true);
+    renderer.setTransforms([{ id: item.id, matrix: m.toArray() }]);
+    show({ x: sx, y: sy, z: sz });
+  };
+
+  const setAxis = (axis, v) => {
+    const s = curScale();
+    const next = { x: s.x, y: s.y, z: s.z };
+    if (uniformScale) next.x = next.y = next.z = v;
+    else next[axis] = v;
+    apply(next.x, next.y, next.z);
+  };
+
+  inputs.forEach((inp) => {
+    const axis = inp.dataset.axis;
+    inp.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const startX = e.clientX;
+      const s0 = curScale();
+      const v0 = axis === 'x' ? s0.x : axis === 'y' ? s0.y : s0.z;
+      let moved = false;
+      inp.setPointerCapture(e.pointerId);
+      inp.classList.add('dragging');
+      scaleDragInput = inp;
+      const move = (ev) => {
+        const dx = ev.clientX - startX;
+        if (!moved && Math.abs(dx) < 2) return;    // 区分"点击定位光标"和"拖动"
+        moved = true;
+        ev.preventDefault();
+        setAxis(axis, clampScale(v0 + dx * SCALE_PER_PX));
+        inp.value = clampScale(v0 + dx * SCALE_PER_PX).toFixed(2);
+      };
+      const up = () => {
+        inp.removeEventListener('pointermove', move);
+        inp.classList.remove('dragging');
+        scaleDragInput = null;
+      };
+      inp.addEventListener('pointermove', move);
+      inp.addEventListener('pointerup', up, { once: true });
+      inp.addEventListener('pointercancel', up, { once: true });
+    });
+    inp.addEventListener('change', () => {
+      const v = Number(inp.value);
+      if (Number.isFinite(v) && v > 0) setAxis(axis, clampScale(v));
+      else show(curScale());
+    });
+  });
+
+  const cb = cardEl.querySelector('#uniScale');
+  if (cb) {
+    cb.checked = uniformScale;
+    cb.addEventListener('change', () => {
+      uniformScale = cb.checked;
+      const s = curScale();
+      /* 从非等比切回等比：以 X 为准把三个轴对齐（输入顺序 X→Y→Z） */
+      if (uniformScale) apply(s.x, s.x, s.x);
+      else show(s);
+    });
+  }
+  show(curScale());
+}
+
 function renderCard() {
   const it = itemsById.get(selectedId);
   const asset = it && assets[it.asset];
@@ -1363,10 +1481,16 @@ function renderCard() {
       it.fixed ? ' · 固定壳体' : ''
     }</div>
     <dl>
-      <dt>尺寸</dt><dd>${size.map((v) => v.toFixed(2)).join(' × ')} m</dd>
+      <dt>尺寸</dt><dd data-size>${size.map((v) => v.toFixed(2)).join(' × ')} m</dd>
       <dt>位置</dt><dd data-pos>${fmtPos(proxy.matrix.toArray())}</dd>
       <dt>三角</dt><dd>${tris.toLocaleString('en-US')}</dd>
     </dl>
+    <div class="sect">缩放<b><label class="uni" title="勾上后改一个轴，三个轴一起变"><input type="checkbox" id="uniScale">等比</label></b></div>
+    <div class="scale" id="scaleRow">
+      <span class="ax">X</span><input type="number" step="0.01" min="0.01" data-axis="x" title="按住左右拖动实时调，也可以直接输入">
+      <span class="ax">Y</span><input type="number" step="0.01" min="0.01" data-axis="y" title="按住左右拖动实时调，也可以直接输入">
+      <span class="ax">Z</span><input type="number" step="0.01" min="0.01" data-axis="z" title="按住左右拖动实时调，也可以直接输入">
+    </div>
     <div class="sect">整件<b id="wholeTag">跟随材质</b></div>
     <div id="wholeParams"></div>
     <div class="sect">材质槽<b id="slotHead">${activeSlot >= 0 ? `${activeSlot} 号槽` : '未选槽位'}</b></div>
@@ -1378,6 +1502,7 @@ function renderCard() {
 
   cardEl.classList.remove('hide');
   posEl = cardEl.querySelector('[data-pos]');
+  wireScale(it, proxy);
   renderWholeParams(it, asset);
   setWholeTag(it);
   if (activeSlot >= 0) renderSlotParams(it, asset, activeSlot);

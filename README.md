@@ -79,6 +79,10 @@ node tools/compare.mjs .cache/ref/overview.png .cache/lib/overview.png --out .ca
   角标是 8 个角各三段短棱，用 addons 的 fat line（`LineSegments2`）画，**2px 单线**——早先用"细方条按像素外偏"求恒定粗细，侧面会裂成两条平行棱，看着像重影
   + 右侧卡片（尺寸/位置/三角 + **每个材质槽选材质**：文件 / 无 / 内建基底，选中槽位后可实时调参数，走 `patch` 不重建场景）；
   选中某个槽位时，画面上会在该槽部件的位置画**黄色角标**（八个角各三段短棱、和整体框同一种形状；按合并几何的 `groups` 求局部包围盒。拾取粒度仍是整件，槽位只能从面板点）。
+  + 卡片顶部 dl 下方是**缩放控件**：X/Y/Z 三个输入框，既能直接输入，也能**按住框内左右拖动实时调**
+  （1px = 0.01，2px 起步才算拖）；「等比」默认勾选，勾着时改一个轴三轴一起变。
+  应用走 `setTransforms`（只写矩阵）：实例组里的物件缩放其中一件也不重建、不重编译；
+  保存时 `syncSpec` 从代理矩阵取回 scale，手工写的 rot 原样保留（`npm run scale:check` 断言）
   **点开某一行的下拉时就算选中该槽**（在 `pointerdown` 上切，走轻量更新不重建节点，所以下拉照常展开）
   **选中物件时不默认选任何槽位**：卡片每次展开都是「未选槽位」，参数区空着，点了哪一行才编辑哪个槽
   + 卡片顶部是**整件**控制（颜色/粗糙度/金属度）：走库的 `setOverrides`，写 `instanceColor` 与 `aSurf`，
@@ -125,7 +129,7 @@ pages/     四个页面（一页一用例）
 scenes/    IR 数据（M1-3 起）
 baseline/  views.json（机位契约）；*.png 为临时基线，不入库
 legacy/    冻结的参考场景 + sha256 指纹
-tools/     capture / compare / verify / freeze-scene / editor-check / vite-editor-fs（编辑器落盘接口）
+tools/     capture / compare / verify / freeze-scene / editor-check / scale-check / vite-editor-fs（编辑器落盘接口）
 docs/      coverage.md（覆盖矩阵）/ design.md（怎么拍、怎么判）
 ```
 
