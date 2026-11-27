@@ -55,9 +55,10 @@ node tools/compare.mjs .cache/ref/overview.png .cache/lib/overview.png --out .ca
 - ✅ `pages/interior.html` 已能出图：库的 M1-4（几何/材质/灯）与 M1-6（AO/雾/景深/辉光/调色）都已接上
 - ✅ `pages/showroom.html` 可拖动物件：先点击选中，再按住已选中的物件拖动；选中态是**三维角标**（放进库的 `renderer.overlay`，跟场景一起过相机）
   + 右侧卡片（尺寸/位置/三角 + **每个材质槽选材质**：文件 / 无 / 内建基底，选中槽位后可实时调参数，走 `patch` 不重建场景）；
+  选中某个槽位时，画面上会出现一圈**黄色线框**圈住该槽对应的部件（按合并几何的 `groups` 求局部包围盒；拾取粒度仍是整件，槽位只能从面板点）
   左侧是可折叠的**场景级渲染参数**面板，内容由 `renderer.describe()` 生成（`npm run material:check` 断言面板项数与 schema 一致、换材质不重建）
-  地板/墙/窗/门洞是有厚度的固定壳体，不参与拾取；调用者拾取，库只收 `setTransforms`，`npm run drag:check` 断言重建计数不变、卡片跟随更新
-- ⬜ 材质质感（木地板板缝、石灰洗刷痕、织物）→ 等库的 M2
+  地板/墙/窗/门洞是有厚度的固定壳体，不参与拾取；调用者拾取，库只收 `setTransforms`，`npm run drag:check` 断言重建计数不变、卡片跟随更新、**拖动后拾取盒跟着走**（代理不在场景图里，得自己 `updateMatrixWorld`）
+- ⬜ 贴图通道（GLB 自带贴图目前被丢掉，"文件"材质只留颜色/粗糙/金属度）→ 等库的 M2-4
 
 页面上有四个诊断参数，用来二分"这块亮/暗是谁造成的"：
 

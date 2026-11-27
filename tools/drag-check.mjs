@@ -63,13 +63,17 @@ try {
   assert.equal(ui.frame.visible, true, '选中后没有出现高亮');
   assert.ok(ui.frame.w > 40 && ui.frame.h > 20, `高亮投影范围太小：${ui.frame.w}×${ui.frame.h}`);
   const selOverlay = await page.evaluate(() => window.__dbg.overlay());
-  assert.equal(selOverlay.children, 1, `overlay 里的对象数不对：${selOverlay.children}`);
+  /* overlay 里有两个我们自己的组：选中角标 + 槽位示意框 */
+  assert.equal(selOverlay.children, 2, `overlay 里的对象数不对：${selOverlay.children}`);
   assert.equal(selOverlay.visible, true, 'overlay 里的线框没有显示');
   assert.equal(selOverlay.meshes, base.overlay.meshes, '加高亮后 stats.meshes 变了（角标不该进场景统计）');
-  assert.ok(selOverlay.drawCalls >= base.overlay.drawCalls + 1,
+  assert.ok(selOverlay.drawCalls >= base.overlay.drawCalls + 2,
     `高亮没有产生额外 draw call：${base.overlay.drawCalls}→${selOverlay.drawCalls}`);
-  assert.ok(selOverlay.drawCalls <= base.overlay.drawCalls + 2,
+  assert.ok(selOverlay.drawCalls <= base.overlay.drawCalls + 3,
     `高亮 draw call 超预算：+${selOverlay.drawCalls - base.overlay.drawCalls}`);
+  const slotFrame = await page.evaluate(() => window.__dbg.slotFrame());
+  assert.equal(slotFrame.visible, true, '选中后槽位示意框没有出现');
+  assert.equal(slotFrame.slot, 0, '槽位示意框默认应该跟 0 号槽');
   assert.equal(base.caps.overlay, 1, 'describe() 没有上报 overlay 能力');
   assert.equal(base.caps.selection, 0, 'describe() 把 selection 报成了已实现（库并不做选中）');
 
@@ -96,8 +100,19 @@ try {
   assert.equal(after.stats.rebuilds, before.rebuilds, '拖动结束后发生了场景重建');
   assert.ok(after.stats.drawCalls <= 200, `draw call ${after.stats.drawCalls} 超过 200`);
 
-  /* 点空白取消选中：卡片与选框都要收掉 */
-  await page.mouse.click(1230, 690);
+  /* 点空白取消选中：卡片与选框都要收掉。
+     空白点不能写死像素（沙发拖完可能盖住角落），现找一处射线打不到的。 */
+  const blank = await page.evaluate(() => {
+    const d = window.__dbg;
+    for (let y = 40; y < 690; y += 20) {
+      for (let x = 300; x < 960; x += 20) {
+        if (d.hitAt(x, y) === null) return { x, y };
+      }
+    }
+    return null;
+  });
+  assert.ok(blank, '画面里找不到一处空白（这可能说明拾取代理的包围盒过大）');
+  await page.mouse.click(blank.x, blank.y);
   await new Promise(r => setTimeout(r, 150));
   const cleared = await page.evaluate(() => ({
     sel: window.__dbg.selected(), card: window.__dbg.card(),
@@ -109,6 +124,24 @@ try {
   assert.equal(cleared.overlay.visible, false, '取消选中后 overlay 里的线框还在渲染');
   assert.equal(cleared.overlay.drawCalls, base.overlay.drawCalls,
     `取消选中后 draw call 没有回落：${cleared.overlay.drawCalls} vs ${base.overlay.drawCalls}`);
+
+  /* 回归：拖动后拾取代理必须跟着走。
+     代理不在场景图里，没人替它 updateMatrixWorld —— 只写 matrix 的话，
+     matrixWorld 会停在拖动前的位置，表现是"再选中得点物件原来待的地方"。 */
+  assert.equal(await page.evaluate(() => window.__dbg.proxySync('sofa')), true,
+    '拖动后拾取代理的 matrixWorld 没同步（射线会打在旧位置）');
+  const newCenter = await page.evaluate(() => {
+    const d = window.__dbg;
+    const [x, y, z] = d.proxyCenter('sofa');
+    const c = new d.THREE.Vector3(x, y, z).project(d.camera);
+    return { x: Math.round((c.x + 1) * 640), y: Math.round((1 - c.y) * 360) };
+  });
+  assert.equal(await page.evaluate((p) => window.__dbg.hitAt(p.x, p.y), newCenter), 'sofa',
+    `拖动后射线打不中物件的新位置（${newCenter.x},${newCenter.y}）`);
+  await page.mouse.click(newCenter.x, newCenter.y);
+  await new Promise(r => setTimeout(r, 200));
+  assert.equal(await page.evaluate(() => window.__dbg.selected()), 'sofa',
+    '拖动后点物件的新位置选不中它');
 
   console.log(`[drag] ok  rebuild ${before.rebuilds}→${after.stats.rebuilds}  draw ${after.stats.drawCalls}  at ${pt.x},${pt.y}`);
   console.log(`[overlay] ok  draw ${base.overlay.drawCalls}→${selOverlay.drawCalls}→${cleared.overlay.drawCalls}  meshes ${selOverlay.meshes}`);

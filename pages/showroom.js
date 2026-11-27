@@ -11,6 +11,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { HomeRenderer } from '3d-home-renderer';
 
 const hud = document.getElementById('hud');
@@ -301,6 +304,115 @@ selSolid.renderOrder = 20;
 selRoot.add(selSolid);
 selRoot.visible = false;
 renderer.overlay.add(selRoot);
+
+/* ── 槽位示意框（黄）──────────────────────────────────────────────────
+ *
+ * 材质槽是库的概念，画面上本来没有对应物。一件 GLB 合并后是一套几何 + groups，
+ * 每个 group 就是某个槽的三角形范围；程序化壳体没有 groups，整件就是 0 号槽。
+ * 所以按 group 求局部包围盒，画一圈黄框，"我现在改的是哪块"就看得见了。
+ *
+ * 只在面板里点槽时出现，画面里点选仍是整件 —— 拾取粒度不跟槽走。
+ * 尺寸比蓝色角标内收 6mm（角标外扩 12mm），细看是两层，不会糊在一起。
+ */
+const SLOT_COLOR = 0xd98f00;
+/* 用 addons 的 fat line（LineSegments2）：线宽按屏幕像素给，远近都是 2px。
+ *
+ * 没用"像素恒粗方条"（蓝色角标那套）——它在这个框上会裂成断续虚线：长边 + 掠射角下，
+ * 条形两个长面各自沿法线外偏 1 像素，中间就空了（放大截图看得很清楚）。
+ * 也没用普通 LineSegments——WebGL 的 1px 线在浅色沙发上太弱。
+ */
+const slotMat = new LineMaterial({
+  color: SLOT_COLOR,
+  linewidth: 2,                       // 像素；靠 resolution 换算
+  transparent: true,
+  opacity: 0.95,
+  /* 开深度测试的话，被别的部件挡住的棱会整条消失 —— 实测槽位框几乎看不见
+     （它本来就贴着部件包围盒，前后都有东西）。它是提示、不是几何，
+     干脆画在最上层：始终完整可见，代价是隔着家具也能看到。 */
+  depthTest: false,
+  depthWrite: false,
+});
+/* fat line 的线宽按像素算，画布尺寸一变就得同步 resolution（VDOM 尺寸不是自适应的）。
+   这里单独挂一个监听，而不是写进上面的 resize()：那个函数在本块之前就定义并调用过，
+   引用 slotMat 会撞上 TDZ。 */
+slotMat.resolution.set(canvas.clientWidth || 1, canvas.clientHeight || 1);
+addEventListener('resize', () => {
+  slotMat.resolution.set(canvas.clientWidth || 1, canvas.clientHeight || 1);
+});
+const slotMesh = new LineSegments2(
+  new LineSegmentsGeometry().fromEdgesGeometry(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1))),
+  slotMat,
+);
+slotMesh.frustumCulled = false;     // 手写矩阵，别让 three 按旧包围球剔掉
+slotMesh.renderOrder = 19;          // 压在蓝色角标之下
+const slotRoot = new THREE.Group();
+slotRoot.matrixAutoUpdate = false;
+slotRoot.add(slotMesh);
+slotRoot.visible = false;
+renderer.overlay.add(slotRoot);
+
+/* 槽位局部包围盒：合并几何的 group.start/count 是顶点范围（非索引），
+   索引几何则是下标范围 —— 两种都认。 */
+const slotBoundsCache = new Map();
+function slotBounds(assetId, asset, slot) {
+  const key = `${assetId}:${slot}`;
+  const hit = slotBoundsCache.get(key);
+  if (hit) return hit;
+
+  const g = asset.geometry;
+  const pos = g.getAttribute('position');
+  const idx = g.index;
+  const ranges = (g.groups ?? []).filter((x) => x.materialIndex === slot);
+  let lo, hi;
+  if (!ranges.length) {
+    lo = [...asset.bounds[0]];
+    hi = [...asset.bounds[1]];
+  } else {
+    lo = [Infinity, Infinity, Infinity];
+    hi = [-Infinity, -Infinity, -Infinity];
+    for (const r of ranges) {
+      for (let k = 0; k < r.count; k++) {
+        const vi = idx ? idx.getX(r.start + k) : r.start + k;
+        for (let c = 0; c < 3; c++) {
+          const v = pos.getComponent(vi, c);
+          if (v < lo[c]) lo[c] = v;
+          if (v > hi[c]) hi[c] = v;
+        }
+      }
+    }
+  }
+  const out = { lo, hi };
+  slotBoundsCache.set(key, out);
+  return out;
+}
+
+let slotKey = '';
+let slotLocal = new THREE.Matrix4();   // 槽位包围盒：中心 + 尺寸（局部空间）
+
+/** 按当前选中槽重画黄框；没有物件就隐藏 */
+function updateSlotBox() {
+  const it = itemsById.get(selectedId);
+  const asset = it && assets[it.asset];
+  const proxy = selectedId != null ? proxies.get(selectedId) : null;
+  if (!it || !asset || !proxy) {
+    slotRoot.visible = false;
+    return;
+  }
+  const slot = Math.max(0, activeSlot);
+  const b = slotBounds(it.id, asset, slot);
+  slotKey = `${it.id}:${slot}`;
+  /* 外扩 6mm：贴着部件表面画会一半埋进去；蓝色角标是外扩 12mm，正好是两层 */
+  const size = [0, 1, 2].map((i) => Math.max(0.01, b.hi[i] - b.lo[i]) + 0.012);
+  const c = [0, 1, 2].map((i) => (b.hi[i] + b.lo[i]) / 2);
+  slotLocal = new THREE.Matrix4().compose(
+    new THREE.Vector3(c[0], c[1], c[2]),
+    new THREE.Quaternion(),
+    new THREE.Vector3(size[0], size[1], size[2]),
+  );
+  slotRoot.matrix.copy(proxy.matrix).multiply(slotLocal);
+  slotRoot.matrixWorldNeedsUpdate = true;
+  slotRoot.visible = true;
+}
 
 /**
  * 三维角标：八个角各三段短棱。比整圈线框克制 —— 不糊住材质，又能看出
@@ -732,6 +844,7 @@ function renderCard() {
   selRoot.matrix.copy(proxy.matrix).multiply(selLocal);
   selRoot.matrixWorldNeedsUpdate = true;
   selRoot.visible = true;
+  updateSlotBox();
 }
 
 const setSelected = (id) => {
@@ -740,6 +853,7 @@ const setSelected = (id) => {
   posEl = null;
   if (id == null) {
     selRoot.visible = false;
+    slotRoot.visible = false;
     cardEl.classList.add('hide');
     return;
   }
@@ -805,6 +919,10 @@ function updateSelectionUi() {
   /* 三维角标跟着物件矩阵走（拖动时每帧写一次，不重建场景） */
   selRoot.matrix.copy(proxy.matrix).multiply(selLocal);
   selRoot.matrixWorldNeedsUpdate = true;
+  if (slotRoot.visible) {
+    slotRoot.matrix.copy(proxy.matrix).multiply(slotLocal);
+    slotRoot.matrixWorldNeedsUpdate = true;
+  }
 
   const W = canvas.clientWidth || 1;
   const H = canvas.clientHeight || 1;
@@ -903,7 +1021,11 @@ canvas.addEventListener('pointermove', (e) => {
   const delta = hit.sub(drag.startPoint);
   const m = new THREE.Matrix4().makeTranslation(delta.x, 0, delta.z).multiply(drag.startMatrix);
   drag.proxy.matrix.copy(m);
-  drag.proxy.matrixWorldNeedsUpdate = true;
+  /* 拾取代理不在场景图里，没人替它更新矩阵 —— 只写 matrix 的话，
+     matrixWorld 会一直停在拖动前的位置，松手后射线仍打旧位置
+     （表现：再选中必须在原地点一下，然后才"跳"到新位置）。
+     所以这里必须自己调一次 updateMatrixWorld。 */
+  drag.proxy.updateMatrixWorld(true);
   renderer.setTransforms([{ id: drag.id, matrix: m.toArray() }]);
 }, true);
 
@@ -950,6 +1072,32 @@ window.__dbg = {
   selSolidMat,
   renderer,
   select: (id) => { setSelected(id); updateSelectionUi(); },
+  /* 拖动回归用：拾取代理的 matrix 与 matrixWorld 是否同步。
+     只写 matrix 不调 updateMatrixWorld 的话，射线会一直打在拖动前的位置。 */
+  proxySync: (id) => {
+    const p = proxies.get(id);
+    if (!p) return null;
+    return p.matrix.elements.every((v, i) => Math.abs(v - p.matrixWorld.elements[i]) < 1e-6);
+  },
+  proxyCenter: (id) => {
+    const p = proxies.get(id);
+    if (!p) return null;
+    const m = new THREE.Matrix4().copy(p.matrixWorld);
+    const c = new THREE.Vector3().setFromMatrixPosition(m);
+    return [c.x, c.y, c.z];
+  },
+  hitAt: (x, y) => {
+    const r = canvas.getBoundingClientRect();
+    ndc.set(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    const h = raycaster.intersectObjects(pickables, false)[0];
+    return h ? h.object.name : null;
+  },
+  slotFrame: () => ({
+    visible: slotRoot.visible,
+    slot: activeSlot,
+    key: slotKey,
+  }),
   card: () => ({
     visible: !cardEl.classList.contains('hide'),
     text: cardEl.textContent.replace(/\s+/g, ' ').trim(),
