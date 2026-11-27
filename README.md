@@ -60,6 +60,8 @@ node tools/compare.mjs .cache/ref/overview.png .cache/lib/overview.png --out .ca
   **选中物件时不默认选任何槽位**：卡片每次展开都是「未选槽位」，参数区空着，点了哪一行才编辑哪个槽
   左侧是可折叠的**场景级渲染参数**面板，内容由 `renderer.describe()` 生成（`npm run material:check` 断言面板项数与 schema 一致、换材质不重建）
   地板/墙/窗/门洞是有厚度的固定壳体，不参与拾取；调用者拾取，库只收 `setTransforms`，`npm run drag:check` 断言重建计数不变、卡片跟随更新、**拖动后拾取盒跟着走**（代理不在场景图里，得自己 `updateMatrixWorld`）
+- ✅ **实例化通道**：同几何 + 同套材质的家具并成一个 `InstancedMesh`（HUD 里能看到"物件 33 → mesh 17"），
+  拖动只写对应那一行矩阵；`patch` 只改一件时库会把该件从组里摘出来，不会污染同组其他件
 - ✅ **贴图通道**：GLB 的 baseColor / normal / ORM(metallicRoughness+occlusion) / emissive 都接上了，
   沙发与单椅的每个槽默认就用**文件原材质**（`materials: ['file']`）。贴图登记在 `ir.textures`，
   只给 `source`，色彩空间/包裹不覆盖加载器的结果；所有权随 `setScene` 交给库，换场景即释放。

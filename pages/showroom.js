@@ -1100,7 +1100,7 @@ const loop = () => {
   updateSelectionUi();
   if (++frames % 20 === 0) {
     const s = renderer.stats;
-    hud.textContent = `客厅 + 书房 · meshes ${s.meshes} · 材质 ${s.materials} · 灯 ${s.lights} · draw ${s.drawCalls}\n`
+    hud.textContent = `客厅 + 书房 · 物件 ${s.items} → mesh ${s.meshes}（实例组 ${s.groups}，${s.instances} 件）· 材质 ${s.materials} · draw ${s.drawCalls}\n`
       + `三角 ${s.triangles} · 重建 ${s.rebuilds} · 告警 ${warnings.length}\n`
       + `选中 ${selectedId ? (labels.get(selectedId) ?? selectedId) : '无'} · ${
         drag ? '拖动中' : '点击选中，再次按住可拖动'}`;

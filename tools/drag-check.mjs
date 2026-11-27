@@ -36,6 +36,10 @@ try {
     overlay: window.__dbg.overlay(),
     caps: window.__dbg.describe().capabilities,
   }));
+  /* 实例化在生效：物件数明显多于 mesh 数，且确实有组成立 */
+  assert.ok(base.stats.groups >= 1, `没有实例组：${JSON.stringify(base.stats)}`);
+  assert.ok(base.stats.meshes < base.stats.items,
+    `mesh 数没有少于物件数（实例化没生效）：${base.stats.meshes} vs ${base.stats.items}`);
 
   /* 壳体固定：点墙面不能选中任何东西 */
   await page.mouse.click(80, 80);
