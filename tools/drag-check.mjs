@@ -32,6 +32,11 @@ try {
   });
   await new Promise(r => setTimeout(r, 300));
 
+  /* 壳体固定：点墙面不能选中任何东西 */
+  await page.mouse.click(80, 80);
+  await new Promise(r => setTimeout(r, 80));
+  assert.equal(await page.evaluate(() => window.__dbg.selected()), null, '墙体被当成可拖动物件选中了');
+
   /* 第一次点击只选中，不应产生拖动 */
   await page.mouse.click(pt.x, pt.y);
   await new Promise(r => setTimeout(r, 120));

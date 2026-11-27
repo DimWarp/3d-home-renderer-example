@@ -175,6 +175,7 @@ const ir = {
       asset: p.asset,
       matrix: matrixOf(p),
       materials,
+      fixed: p.fixed === true,
       renderState: p.renderState ?? {},
     };
   }),
@@ -189,6 +190,9 @@ const ir = {
    拖的是代理，最终只把新矩阵写回库，不把代理加进库场景。 */
 const pickables = [];
 for (const p of ir.items) {
+  /* 壳体固定：地板、墙、窗、门洞不参与拾取，也不允许拖动。
+     拾取代理只给可移动家具建。 */
+  if (p.fixed) continue;
   const a = assets[p.asset];
   const b = a?.bounds;
   if (!b) continue;

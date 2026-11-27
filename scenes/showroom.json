@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "自建双房间示例。几何房间由本页生成，家具按需加载 assets/ 下的 GLB（素材不入库）。坐标是米，Y-up。",
+  "note": "自建双房间示例。房间壳体（地板/墙/窗/门洞）是固定几何，有真实厚度；家具按需加载 assets/ 下的 GLB（素材不入库）。坐标是米，Y-up。",
   "env": {
     "preset": "interior-day",
     "intensity": 1,
@@ -219,56 +219,92 @@
   },
   "shapes": {
     "floor": {
-      "type": "plane",
+      "type": "box",
       "w": 12,
-      "h": 8,
+      "h": 0.12,
+      "d": 8,
       "uvMeters": [
         12,
         8
       ]
     },
-    "wall-back": {
-      "type": "plane",
-      "w": 12,
+    "wall-back-l": {
+      "type": "box",
+      "w": 1.6,
       "h": 3,
+      "d": 0.12,
       "uvMeters": [
-        6,
+        1.6,
         3
       ]
     },
-    "wall-side": {
-      "type": "plane",
+    "wall-back-r": {
+      "type": "box",
       "w": 8,
       "h": 3,
+      "d": 0.12,
       "uvMeters": [
-        4,
+        8,
+        3
+      ]
+    },
+    "wall-sill": {
+      "type": "box",
+      "w": 2.4,
+      "h": 1.1,
+      "d": 0.12,
+      "uvMeters": [
+        2.4,
+        1.1
+      ]
+    },
+    "wall-header": {
+      "type": "box",
+      "w": 2.4,
+      "h": 0.5,
+      "d": 0.12,
+      "uvMeters": [
+        2.4,
+        0.5
+      ]
+    },
+    "wall-side": {
+      "type": "box",
+      "w": 0.12,
+      "h": 3,
+      "d": 8,
+      "uvMeters": [
+        8,
         3
       ]
     },
     "wall-part-a": {
-      "type": "plane",
-      "w": 4.5,
+      "type": "box",
+      "w": 0.12,
       "h": 3,
+      "d": 4.5,
       "uvMeters": [
-        2.25,
+        4.5,
         3
       ]
     },
     "wall-part-b": {
-      "type": "plane",
-      "w": 1.8,
+      "type": "box",
+      "w": 0.12,
       "h": 3,
+      "d": 1.8,
       "uvMeters": [
-        0.9,
+        1.8,
         3
       ]
     },
     "lintel": {
-      "type": "plane",
-      "w": 1.7,
+      "type": "box",
+      "w": 0.12,
       "h": 0.8,
+      "d": 1.7,
       "uvMeters": [
-        0.85,
+        1.7,
         0.8
       ]
     },
@@ -345,26 +381,62 @@
       "asset": "floor",
       "pos": [
         0,
-        0,
+        -0.06,
         0
       ],
-      "rot": [
-        -90,
-        0,
-        0
-      ],
+      "fixed": true,
       "materials": [
         "floor-oak"
       ]
     },
     {
-      "id": "wall-back",
-      "asset": "wall-back",
+      "id": "wall-back-l",
+      "asset": "wall-back-l",
       "pos": [
-        0,
+        -5.2,
         1.5,
-        -4
+        -4.06
       ],
+      "fixed": true,
+      "materials": [
+        "wall-plaster"
+      ]
+    },
+    {
+      "id": "wall-back-r",
+      "asset": "wall-back-r",
+      "pos": [
+        2.0,
+        1.5,
+        -4.06
+      ],
+      "fixed": true,
+      "materials": [
+        "wall-plaster"
+      ]
+    },
+    {
+      "id": "wall-sill",
+      "asset": "wall-sill",
+      "pos": [
+        -3.2,
+        0.55,
+        -4.06
+      ],
+      "fixed": true,
+      "materials": [
+        "wall-plaster"
+      ]
+    },
+    {
+      "id": "wall-header",
+      "asset": "wall-header",
+      "pos": [
+        -3.2,
+        2.75,
+        -4.06
+      ],
+      "fixed": true,
       "materials": [
         "wall-plaster"
       ]
@@ -373,15 +445,11 @@
       "id": "wall-left",
       "asset": "wall-side",
       "pos": [
-        -6,
+        -6.06,
         1.5,
         0
       ],
-      "rot": [
-        0,
-        90,
-        0
-      ],
+      "fixed": true,
       "materials": [
         "wall-plaster"
       ]
@@ -390,15 +458,11 @@
       "id": "wall-right",
       "asset": "wall-side",
       "pos": [
-        6,
+        6.06,
         1.5,
         0
       ],
-      "rot": [
-        0,
-        -90,
-        0
-      ],
+      "fixed": true,
       "materials": [
         "wall-plaster"
       ]
@@ -407,15 +471,11 @@
       "id": "partition-a",
       "asset": "wall-part-a",
       "pos": [
-        0.6,
+        0.66,
         1.5,
         -1.75
       ],
-      "rot": [
-        0,
-        -90,
-        0
-      ],
+      "fixed": true,
       "materials": [
         "wall-plaster"
       ]
@@ -424,15 +484,11 @@
       "id": "partition-b",
       "asset": "wall-part-b",
       "pos": [
-        0.6,
+        0.66,
         1.5,
         3.1
       ],
-      "rot": [
-        0,
-        -90,
-        0
-      ],
+      "fixed": true,
       "materials": [
         "wall-plaster"
       ]
@@ -441,15 +497,11 @@
       "id": "lintel",
       "asset": "lintel",
       "pos": [
-        0.6,
+        0.66,
         2.6,
         1.35
       ],
-      "rot": [
-        0,
-        -90,
-        0
-      ],
+      "fixed": true,
       "materials": [
         "wall-plaster"
       ]
@@ -460,8 +512,9 @@
       "pos": [
         -3.2,
         1.8,
-        -3.97
+        -4.0
       ],
+      "fixed": true,
       "materials": [
         "window-glow"
       ]
@@ -474,6 +527,7 @@
         1.8,
         -3.93
       ],
+      "fixed": true,
       "scale": [
         0.06,
         1.52,
@@ -491,6 +545,7 @@
         1.8,
         -3.93
       ],
+      "fixed": true,
       "scale": [
         0.06,
         1.52,
@@ -508,6 +563,7 @@
         2.54,
         -3.93
       ],
+      "fixed": true,
       "scale": [
         2.56,
         0.06,
@@ -525,6 +581,7 @@
         1.06,
         -3.93
       ],
+      "fixed": true,
       "scale": [
         2.56,
         0.06,
@@ -542,6 +599,7 @@
         1.8,
         -3.93
       ],
+      "fixed": true,
       "scale": [
         0.04,
         1.44,
@@ -549,6 +607,18 @@
       ],
       "materials": [
         "metal-dark"
+      ]
+    },
+    {
+      "id": "wall-back",
+      "asset": "wall-back",
+      "pos": [
+        0,
+        1.5,
+        -4
+      ],
+      "materials": [
+        "wall-plaster"
       ]
     },
     {
