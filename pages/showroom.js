@@ -502,6 +502,7 @@ const BASE_NAMES = {
   plaster: '石灰洗', limewash: '石灰洗', clay: '黏土涂料', paint: '乳胶漆',
   boucle: '圈绒', rug: '短绒', shortpile: '短绒', fabric: '织物',
   linen: '亚麻', velvet: '丝绒', generic: '纯色', rust: '锈蚀金属',
+  glass: '玻璃', pane: '玻璃',
 };
 
 const itemsById = new Map(ir.items.map((it) => [it.id, it]));

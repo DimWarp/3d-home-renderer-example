@@ -172,6 +172,17 @@
         "roughness": 1
       }
     },
+    "glass-table": {
+      "base": "glass",
+      "surface": {
+        "size": [1, 1],
+        "colors": ["#eef7f4", "#8fb6ab", "#ffffff"],
+        "params": [1, 0.05, 0.35, 0.12],
+        "seed": 3
+      },
+      "bump": { "scale": 1, "amount": 0 },
+      "pbr": { "color": "#ffffff", "roughness": 1 }
+    },
     "metal-dark": {
       "pbr": {
         "color": "#353b45",
@@ -701,7 +712,7 @@
         0.7
       ],
       "materials": [
-        "desk-oak"
+        "glass-table"
       ],
       "label": "茶几台面"
     },
