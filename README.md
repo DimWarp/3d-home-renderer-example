@@ -80,9 +80,12 @@ node tools/compare.mjs .cache/ref/overview.png .cache/lib/overview.png --out .ca
   角标是 8 个角各三段短棱，用 addons 的 fat line（`LineSegments2`）画，**2px 单线**——早先用"细方条按像素外偏"求恒定粗细，侧面会裂成两条平行棱，看着像重影
   + 右侧卡片（尺寸/位置/三角 + **每个材质槽选材质**：文件 / 无 / 内建基底，选中槽位后可实时调参数，走 `patch` 不重建场景）；
   选中某个槽位时，画面上会在该槽部件的位置画**黄色角标**（八个角各三段短棱、和整体框同一种形状；按合并几何的 `groups` 求局部包围盒。拾取粒度仍是整件，槽位只能从面板点）。
-  + 卡片顶部 dl 下方是**缩放控件**：X/Y/Z 三个输入框，既能直接输入，也能**按住框内左右拖动实时调**
-  （1px = 0.01，2px 起步才算拖）；「还原」按钮在「等比」左边（没动过就禁用），
-  回到**装配时**场景文件里记的缩放——保存改写过的值不算原值；「等比」默认勾选，勾着时改一个轴三轴一起变。
+  + 卡片顶部 dl 下方是**变换控件**三段，共用一套「X/Y/Z 输入框 + 框内左右拖动实时调 + 直接输入」
+  （2px 起步才算拖）。**缩放**：1px=0.01，「等比」默认勾选（勾着时改一个轴三轴一起变）；
+  **平移**：1px=0.01m，**三轴全开放**——画面里拖动仍锁在水平面（Y 不变），但面板里 Y 也能改；
+  **旋转**：1px=0.5°，绕 XYZ 三轴，角度以「人写的」形式显示（`[0,170,0]` 不会显示成等价的 `[-180,10,-180]`）。
+  三段各有一个「**重置**」按钮（没动过就禁用），回到**装配时**场景文件里记的值——保存改写过的值不算原值。
+  全部走 `setTransforms`（只写矩阵，不重建、不重编译）；`npm run transform:check` 验收。
   应用走 `setTransforms`（只写矩阵）：实例组里的物件缩放其中一件也不重建、不重编译；
   保存时 `syncSpec` 从代理矩阵取回 scale，手工写的 rot 原样保留（`npm run scale:check` 断言）
   **点开某一行的下拉时就算选中该槽**（在 `pointerdown` 上切，走轻量更新不重建节点，所以下拉照常展开）
@@ -140,7 +143,7 @@ pages/     四个页面（一页一用例）
 scenes/    IR 数据（M1-3 起）
 baseline/  views.json（机位契约）；*.png 为临时基线，不入库
 legacy/    冻结的参考场景 + sha256 指纹
-tools/     capture / compare / verify / freeze-scene / editor-check / scale-check /
+tools/     capture / compare / verify / freeze-scene / editor-check / scale-check / transform-check /
            msaa-check（MSAA 档位有效性：中间过渡像素定量断言）/ vite-editor-fs（编辑器落盘接口）
 docs/      coverage.md（覆盖矩阵）/ design.md（怎么拍、怎么判）
 ```

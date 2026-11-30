@@ -23,7 +23,8 @@
     "msaa:check": "node tools/msaa-check.mjs",
     "editor:check": "node tools/editor-check.mjs",
     "perf:check": "node tools/perf-check.mjs",
-    "scale:check": "node tools/scale-check.mjs"
+    "scale:check": "node tools/scale-check.mjs",
+    "transform:check": "node tools/transform-check.mjs"
   },
   "devDependencies": {
     "pngjs": "^7.0.0",

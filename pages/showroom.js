@@ -385,9 +385,15 @@ async function buildFromSpec() {
   proxies = next.proxies;
   fileMaterialIds = nextFileIds;
   itemsById = new Map(nextIr.items.map((it) => [it.id, it]));
-  /* 缩放还原的基准在这里定格：之后保存改写的 spec.scale 不算"原值" */
+  /* 变换重置的基准在这里定格：之后保存改写的 spec 不算"原值" */
   scaleBase.clear();
-  for (const p of spec.items) scaleBase.set(p.id, p.scale ? [...p.scale] : [1, 1, 1]);
+  posBase.clear();
+  rotBase.clear();
+  for (const p of spec.items) {
+    scaleBase.set(p.id, p.scale ? [...p.scale] : [1, 1, 1]);
+    posBase.set(p.id, p.pos ? [...p.pos] : [0, 0, 0]);
+    rotBase.set(p.id, p.rot ? [...p.rot] : [0, 0, 0]);
+  }
   labels = new Map(spec.items.map((it) => [it.id, it.label ?? it.id]));
   warnings = renderer.setScene(nextIr);
   applyOverridesFromSpec();
@@ -1417,15 +1423,144 @@ let scaleDragInput = null;        // 正在拖的那个框：实时刷新它的�
 
 const clampScale = (v) => Math.max(MIN_SCALE, Math.round(v * 100) / 100);
 
-/* 「还原」的基准：**装配时**场景文件里记的 scale（不是当前 spec —— 保存会把
-   编辑过的值写回去，lazy 取就会把编辑值当成原值）。每场景重建清一次。 */
+/* 「重置」的基准：**装配时**场景文件里记的 pos / rot / scale（不是当前 spec ——
+   保存会把编辑过的值写回去，lazy 取就会把编辑值当成原值）。每场景重建清一次。 */
 const scaleBase = new Map();
+const posBase = new Map();
+const rotBase = new Map();
 const scaleBaseOf = (item) => scaleBase.get(item.id) ?? [1, 1, 1];
+const posBaseOf = (item) => posBase.get(item.id) ?? [0, 0, 0];
+const rotBaseOf = (item) => rotBase.get(item.id) ?? [0, 0, 0];
 
 const eulerDeg = (q) => {
   const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
   return [round4(e.x * 180 / Math.PI), round4(e.y * 180 / Math.PI), round4(e.z * 180 / Math.PI)];
 };
+
+/* three 的 setFromQuaternion 把 [0,170,0] 归一成 [-180,10,-180]（数学等价），
+   面板显示要用"人写的"形式：|x|>90 时走 XYZ 的等价变换 (x±180, 180-y, z±180)。 */
+const niceEulerDeg = (q) => {
+  const e = eulerDeg(q);
+  return Math.abs(e[0]) > 90
+    ? [round4(e[0] > 0 ? e[0] - 180 : e[0] + 180), round4(180 - e[1]),
+       round4(e[2] > 0 ? e[2] - 180 : e[2] + 180)]
+    : e;
+};
+
+/** 从代理矩阵读回当前 pos / rot(度) / scale */
+const readTransform = (proxy) => {
+  const p = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  const s = new THREE.Vector3();
+  proxy.matrix.decompose(p, q, s);
+  return {
+    pos: [round4(p.x), round4(p.y), round4(p.z)],
+    rot: niceEulerDeg(q),
+    scale: [round4(s.x), round4(s.y), round4(s.z)],
+  };
+};
+
+/** 把某一项变换写回代理和库。kind: 'pos' | 'rot' | 'scale'，rot 单位是度 */
+const applyTransform = (item, proxy, kind, vals) => {
+  const t = readTransform(proxy);
+  const p = new THREE.Vector3(...t.pos);
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+    ...t.rot.map((v) => v * Math.PI / 180), 'XYZ',
+  ));
+  const s = new THREE.Vector3(...t.scale);
+  if (kind === 'pos') p.set(...vals);
+  else if (kind === 'rot') q.setFromEuler(new THREE.Euler(...vals.map((v) => v * Math.PI / 180), 'XYZ'));
+  else s.set(...vals);
+  const m = new THREE.Matrix4().compose(p, q, s);
+  proxy.matrix.copy(m);
+  proxy.updateMatrixWorld(true);
+  renderer.setTransforms([{ id: item.id, matrix: m.toArray() }]);
+};
+
+/**
+ * 通用三轴输入绑定（平移 / 旋转共用）：框内左右拖动实时调 + 直接输入，
+ * 三个轴都是 unlocked —— 场景里被渲染画面拖动限制的轴，面板里照样能改。
+ */
+function bindVecInputs(item, proxy, { rowId, resetId, kind, base, perPx, digits, clamp }) {
+  const row = cardEl.querySelector(`#${rowId}`);
+  if (!row) return;
+  const inputs = [...row.querySelectorAll('input[data-axis]')];
+  const resetBtn = cardEl.querySelector(`#${resetId}`);
+  let dragInput = null;
+  const same = (a, b) => Math.abs(a - b) < 1e-4;
+
+  const read = () => readTransform(proxy)[kind];
+  const show = (vals) => {
+    inputs.forEach((inp, i) => {
+      if (document.activeElement === inp && inp !== dragInput) return;   // 打字中别抢
+      inp.value = vals[i].toFixed(digits);
+    });
+    if (resetBtn) resetBtn.disabled = vals.every((v, i) => same(v, base[i]));
+    const t = readTransform(proxy);
+    if (posEl) posEl.textContent = fmtPos(proxy.matrix.toArray());
+    const asset = assets[item.asset];
+    const sizeEl = cardEl.querySelector('[data-size]');
+    if (sizeEl && asset) {
+      sizeEl.textContent = `${worldSize(proxy.matrix.toArray(), asset.bounds).map((v) => v.toFixed(2)).join(' × ')} m`;
+    }
+    void t;
+  };
+  const apply = (vals) => { applyTransform(item, proxy, kind, vals); show(vals); };
+
+  inputs.forEach((inp, i) => {
+    inp.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const startX = e.clientX;
+      const v0 = read()[i];
+      let moved = false;
+      inp.setPointerCapture(e.pointerId);
+      inp.classList.add('dragging');
+      dragInput = inp;
+      const move = (ev) => {
+        const dx = ev.clientX - startX;
+        if (!moved && Math.abs(dx) < 2) return;      // 区分点击定位光标与拖动
+        moved = true;
+        ev.preventDefault();
+        const v = clamp ? clamp(v0 + dx * perPx) : round4(v0 + dx * perPx);
+        const next = read();
+        next[i] = v;
+        apply(next);
+      };
+      const up = () => {
+        inp.removeEventListener('pointermove', move);
+        inp.classList.remove('dragging');
+        dragInput = null;
+      };
+      inp.addEventListener('pointermove', move);
+      inp.addEventListener('pointerup', up, { once: true });
+      inp.addEventListener('pointercancel', up, { once: true });
+    });
+    inp.addEventListener('change', () => {
+      const v = Number(inp.value);
+      if (!Number.isFinite(v)) { show(read()); return; }
+      const next = read();
+      next[i] = clamp ? clamp(v) : round4(v);
+      apply(next);
+    });
+  });
+  resetBtn?.addEventListener('click', () => {
+    /* 拖过输入框后它还是 activeElement，show() 的"打字中别抢"会跳过它 ——
+       重置是显式操作，先把焦点让出去，保证三轴都刷新 */
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    apply([...base]);
+  });
+  show(read());
+}
+
+const wirePosition = (item, proxy) => bindVecInputs(item, proxy, {
+  rowId: 'posRow', resetId: 'posReset', kind: 'pos',
+  base: posBaseOf(item), perPx: 0.01, digits: 2,
+});
+
+const wireRotation = (item, proxy) => bindVecInputs(item, proxy, {
+  rowId: 'rotRow', resetId: 'rotReset', kind: 'rot',
+  base: rotBaseOf(item), perPx: 0.5, digits: 1,
+});
 
 function wireScale(item, proxy) {
   const row = cardEl.querySelector('#scaleRow');
@@ -1563,11 +1698,23 @@ function renderCard() {
       <dt>位置</dt><dd data-pos>${fmtPos(proxy.matrix.toArray())}</dd>
       <dt>三角</dt><dd>${tris.toLocaleString('en-US')}</dd>
     </dl>
-    <div class="sect">缩放<b><button class="rbtn" id="scaleReset" type="button" title="回到场景文件里记的缩放">还原</button><label class="uni" title="勾上后改一个轴，三个轴一起变"><input type="checkbox" id="uniScale">等比</label></b></div>
+    <div class="sect">缩放<b><button class="rbtn" id="scaleReset" type="button" title="回到场景文件里记的缩放">重置</button><label class="uni" title="勾上后改一个轴，三个轴一起变"><input type="checkbox" id="uniScale">等比</label></b></div>
     <div class="scale" id="scaleRow">
       <span class="ax">X</span><input type="number" step="0.01" min="0.01" data-axis="x" title="按住左右拖动实时调，也可以直接输入">
       <span class="ax">Y</span><input type="number" step="0.01" min="0.01" data-axis="y" title="按住左右拖动实时调，也可以直接输入">
       <span class="ax">Z</span><input type="number" step="0.01" min="0.01" data-axis="z" title="按住左右拖动实时调，也可以直接输入">
+    </div>
+    <div class="sect">平移<b><button class="rbtn" id="posReset" type="button" title="回到场景文件里记的位置">重置</button></b></div>
+    <div class="scale" id="posRow">
+      <span class="ax">X</span><input type="number" step="0.01" data-axis="x" title="米；按住左右拖动实时调（1px=0.01m）">
+      <span class="ax">Y</span><input type="number" step="0.01" data-axis="y" title="米；面板三轴全开放，画面拖动仍限制在水平面">
+      <span class="ax">Z</span><input type="number" step="0.01" data-axis="z" title="米；按住左右拖动实时调（1px=0.01m）">
+    </div>
+    <div class="sect">旋转<b><button class="rbtn" id="rotReset" type="button" title="回到场景文件里记的旋转">重置</button></b></div>
+    <div class="scale" id="rotRow">
+      <span class="ax">X</span><input type="number" step="1" data-axis="x" title="度；按住左右拖动实时调（1px=0.5°）">
+      <span class="ax">Y</span><input type="number" step="1" data-axis="y" title="度；绕 Y 轴旋转">
+      <span class="ax">Z</span><input type="number" step="1" data-axis="z" title="度；绕 Z 轴旋转">
     </div>
     <div class="sect">整件<b id="wholeTag">跟随材质</b></div>
     <div id="wholeParams"></div>
@@ -1581,6 +1728,8 @@ function renderCard() {
   cardEl.classList.remove('hide');
   posEl = cardEl.querySelector('[data-pos]');
   wireScale(it, proxy);
+  wirePosition(it, proxy);
+  wireRotation(it, proxy);
   renderWholeParams(it, asset);
   setWholeTag(it);
   if (activeSlot >= 0) renderSlotParams(it, asset, activeSlot);
@@ -1891,7 +2040,8 @@ onSceneReloaded = () => {
   wholeEdited.clear();
   slotBoundsCache.clear();
   hullCache.clear();
-  scaleBase.clear();
+  /* 基准表由 buildFromSpec 在装配时定格，这里不能清 —— 否则重置会回退到
+     硬编码默认值（旋转 [0,170,0] 会被洗成 [0,0,0]） */
   selGeoKey = '';
   for (const p of spec.items) {
     if (p.overrides) wholeEdited.set(p.id, new Set(Object.keys(p.overrides)));

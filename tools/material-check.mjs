@@ -222,8 +222,19 @@ try {
   assert.equal(bySelect.same, true, '切槽时重建了下拉节点（会把正在展开的下拉关掉）');
   assert.ok(bySelect.params > 0, '选中槽后参数区没有展开');
 
-  /* ── 取消选中：卡片收起 ── */
-  await page.mouse.click(1230, 690);
+  /* ── 取消选中：卡片收起 ──
+     空白点不能写死右下角：卡片多了平移/旋转控件后可能盖住那里。 */
+  const blank = await page.evaluate(() => {
+    const d = window.__dbg;
+    for (let y = 40; y < 680; y += 20) {
+      for (let x = 300; x < 930; x += 20) {
+        if (d.hitAt(x, y) === null) return { x, y };
+      }
+    }
+    return null;
+  });
+  assert.ok(blank, '画面里找不到空白处（拾取代理过大？）');
+  await page.mouse.click(blank.x, blank.y);
   await sleep(200);
   const cleared = await page.evaluate(() => ({
     sel: window.__dbg.selected(),
