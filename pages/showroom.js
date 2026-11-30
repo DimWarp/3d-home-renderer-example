@@ -393,6 +393,7 @@ async function buildFromSpec() {
     scaleBase.set(p.id, p.scale ? [...p.scale] : [1, 1, 1]);
     posBase.set(p.id, p.pos ? [...p.pos] : [0, 0, 0]);
     rotBase.set(p.id, p.rot ? [...p.rot] : [0, 0, 0]);
+    rotEdit.set(p.id, p.rot ? [...p.rot] : [0, 0, 0]);
   }
   labels = new Map(spec.items.map((it) => [it.id, it.label ?? it.id]));
   warnings = renderer.setScene(nextIr);
@@ -816,9 +817,13 @@ function syncSpec() {
         const posJson = [round4(pc.x), round4(pc.y), round4(pc.z)];
         if (posJson.some((v, i) => v !== p.pos?.[i])) p.pos = posJson;
 
-        const rotA = eulerDeg(qa);
-        const rotC = eulerDeg(qc);
-        if (rotC.some((v, i) => v !== rotA[i])) {
+        /* rot 用面板的权威角度（rotEdit），不用矩阵分解 —— 分解出的等价形式
+           （[0,170,0] → [-180,10,-180]）会让没动过的旋转被"洗掉"。
+           基准是"当前 spec 里的 rot"（上次保存的值），和 rot 重置的装配基准不同 ——
+           重置按钮回到最初，保存只认这次编辑的结果。 */
+        const rotC = rotEdit.get(p.id) ?? eulerDeg(qc);
+        const authoredRot = p.rot ?? [0, 0, 0];
+        if (rotC.some((v, i) => v !== authoredRot[i])) {
           if (rotC.some((v) => v !== 0)) p.rot = rotC;
           else delete p.rot;
         }
@@ -1428,6 +1433,10 @@ const clampScale = (v) => Math.max(MIN_SCALE, Math.round(v * 100) / 100);
 const scaleBase = new Map();
 const posBase = new Map();
 const rotBase = new Map();
+/* 面板里"人写的"旋转角度（度）才是权威：XYZ 欧拉有无数等价表示，three 的
+   setFromQuaternion 会把 Y 归一到 ±90 —— 每次从矩阵读回再"还原"都会在
+   X 过 ±90 时把 Y/Z 翻成 180/-180。旋转控件读写这份状态，不读矩阵。 */
+const rotEdit = new Map();
 const scaleBaseOf = (item) => scaleBase.get(item.id) ?? [1, 1, 1];
 const posBaseOf = (item) => posBase.get(item.id) ?? [0, 0, 0];
 const rotBaseOf = (item) => rotBase.get(item.id) ?? [0, 0, 0];
@@ -1437,40 +1446,38 @@ const eulerDeg = (q) => {
   return [round4(e.x * 180 / Math.PI), round4(e.y * 180 / Math.PI), round4(e.z * 180 / Math.PI)];
 };
 
-/* three 的 setFromQuaternion 把 [0,170,0] 归一成 [-180,10,-180]（数学等价），
-   面板显示要用"人写的"形式：|x|>90 时走 XYZ 的等价变换 (x±180, 180-y, z±180)。 */
-const niceEulerDeg = (q) => {
-  const e = eulerDeg(q);
-  return Math.abs(e[0]) > 90
-    ? [round4(e[0] > 0 ? e[0] - 180 : e[0] + 180), round4(180 - e[1]),
-       round4(e[2] > 0 ? e[2] - 180 : e[2] + 180)]
-    : e;
-};
-
-/** 从代理矩阵读回当前 pos / rot(度) / scale */
-const readTransform = (proxy) => {
+/**
+ * 从代理矩阵读回当前 pos / scale；**rot 从 rotEdit 读**（人写的角度才是权威）。
+ * XYZ 欧拉有无数等价表示，three 的 setFromQuaternion 会把 Y 归一到 ±90；
+ * 任何"从矩阵分解再猜回原形式"的做法都会在 X 过 ±90 时翻转 Y/Z。
+ * 所以角度存在 rotEdit 里，矩阵只是它的输出。
+ */
+const readTransform = (proxy, item) => {
   const p = new THREE.Vector3();
   const q = new THREE.Quaternion();
   const s = new THREE.Vector3();
   proxy.matrix.decompose(p, q, s);
   return {
     pos: [round4(p.x), round4(p.y), round4(p.z)],
-    rot: niceEulerDeg(q),
+    rot: item ? [...(rotEdit.get(item.id) ?? [0, 0, 0])] : eulerDeg(q),
     scale: [round4(s.x), round4(s.y), round4(s.z)],
   };
 };
 
 /** 把某一项变换写回代理和库。kind: 'pos' | 'rot' | 'scale'，rot 单位是度 */
 const applyTransform = (item, proxy, kind, vals) => {
-  const t = readTransform(proxy);
+  const t = readTransform(proxy, item);
   const p = new THREE.Vector3(...t.pos);
   const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(
     ...t.rot.map((v) => v * Math.PI / 180), 'XYZ',
   ));
   const s = new THREE.Vector3(...t.scale);
   if (kind === 'pos') p.set(...vals);
-  else if (kind === 'rot') q.setFromEuler(new THREE.Euler(...vals.map((v) => v * Math.PI / 180), 'XYZ'));
-  else s.set(...vals);
+  else if (kind === 'rot') {
+    const deg = vals.map(round4);
+    rotEdit.set(item.id, deg);            // 写权威角度，下次读回原样
+    q.setFromEuler(new THREE.Euler(...deg.map((v) => v * Math.PI / 180), 'XYZ'));
+  } else s.set(...vals);
   const m = new THREE.Matrix4().compose(p, q, s);
   proxy.matrix.copy(m);
   proxy.updateMatrixWorld(true);
@@ -1489,7 +1496,7 @@ function bindVecInputs(item, proxy, { rowId, resetId, kind, base, perPx, digits,
   let dragInput = null;
   const same = (a, b) => Math.abs(a - b) < 1e-4;
 
-  const read = () => readTransform(proxy)[kind];
+  const read = () => readTransform(proxy, item)[kind];
   const show = (vals) => {
     inputs.forEach((inp, i) => {
       if (document.activeElement === inp && inp !== dragInput) return;   // 打字中别抢

@@ -98,7 +98,18 @@ try {
   await setInput(page, '#rotRow input[data-axis="z"]', -45);
   assert.equal((await readRow(page, 'rotRow')).vals[2], -45, '旋转 Z 应可独立设置');
 
-  /* ── 3. 三个重置按钮 ── */
+  /* ── 2b. 回归：X 跨过 ±90 时 Y/Z 不许跳（欧拉等价表示 bug） ── */
+  await page.evaluate(() => {
+    window.__dbg.select('chair-den');
+    document.getElementById('rotReset').click();   // 先把步骤 2 的改动清掉
+  });
+  for (const x of [80, 89, 91, 100, 120, 170, -100]) {
+    await setInput(page, '#rotRow input[data-axis="x"]', x);
+    const v = (await readRow(page, 'rotRow')).vals;
+    assert.equal(v[0], x, `设 X=${x} 后显示应一致，实际 ${v[0]}`);
+    assert.equal(v[1], 170, `X=${x} 时 Y 跳了：${v[1]}（应为 170）`);
+    assert.equal(v[2], 0, `X=${x} 时 Z 跳了：${v[2]}（应为 0）`);
+  }
   await page.evaluate(() => document.getElementById('rotReset').click());
   row = await readRow(page, 'rotRow');
   assert.deepEqual(row.vals, [0, 170, 0], `旋转重置应回 [0,170,0]，实际 ${JSON.stringify(row.vals)}`);
@@ -142,6 +153,16 @@ try {
   assert.equal(saved.sofa.pos[1], 2.5, `sofa 的 pos 应落进 spec，实际 ${JSON.stringify(saved.sofa.pos)}`);
   assert.deepEqual(saved.den.rot, [0, 90, 0], `chair-den 的 rot 应落进 spec，实际 ${JSON.stringify(saved.den.rot)}`);
   assert.deepEqual(saved.lamp.rot, [0, -35, 0], '没动过的 rot 不该被洗掉');
+
+  /* X 跨 90 后保存：写回的必须是面板角度本身，不是矩阵分解的等价形式 */
+  await page.evaluate(() => {
+    document.querySelector('#rotRow input[data-axis="x"]').value = '120';
+    document.querySelector('#rotRow input[data-axis="x"]').dispatchEvent(new Event('change', { bubbles: true }));
+    window.__dbg.syncSpec();
+  });
+  const denRot = await page.evaluate(() => window.__dbg.spec.items.find((i) => i.id === 'chair-den').rot);
+  assert.deepEqual(denRot, [120, 90, 0],
+    `X=120 保存应写 [120,90,0]，实际 ${JSON.stringify(denRot)}（矩阵分解会写成等价形式）`);
 
   /* ── 6. 画面拖动仍限制在水平面 ── */
   const before = await page.evaluate(() => window.__dbg.spec.items.find((i) => i.id === 'chair-living').pos[1]);
