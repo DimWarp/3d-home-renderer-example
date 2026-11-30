@@ -14,11 +14,15 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { HomeRenderer } from '3d-home-renderer';
+import { createMood, moodAt } from './mood.js';
 
 const hud = document.getElementById('hud');
 const canvas = document.getElementById('view');
 const spec = await (await fetch('../scenes/showroom.json')).json();
+/* 落盘快照：复制视角时判断"场景有没有未保存的改动"（改了的话贴给我的机位也对不上） */
+let specAtLoad = JSON.stringify(spec);
 
 /* ── 几何工具 ─────────────────────────────────────── */
 
@@ -36,6 +40,7 @@ function makeShape(d) {
   let g;
   /* 场景尺寸 (w,h,d)：x=宽、y=进深、z=高；库几何是 Y-up，要换成 (w,d,h) */
   if (d.type === 'plane') g = new THREE.PlaneGeometry(d.w, d.h);
+  else if (d.type === 'sphere') g = new THREE.SphereGeometry(d.r ?? 0.05, 20, 14);
   else g = new THREE.BoxGeometry(d.w, d.d, d.h);
   return scaleUv(g, d.uvMeters ?? [1, 1]);
 }
@@ -138,6 +143,30 @@ const assetUrl = (file) => new URL(ASSET_ROOT + assetRel(file), location.href).h
 async function loadGlb(desc, texId) {
   const gltf = await loader.loadAsync(assetUrl(desc.file));
   gltf.scene.updateMatrixWorld(true);
+
+  /* 轨道绑定用 node.name，没名字就用 node.uuid（见 GLTFLoader._createAnimationTracks）。
+     clone() 会换 uuid，所以没名字的节点先补一个稳定名字，并同步改轨道名 ——
+     否则播放时 PropertyBinding 找不到目标，画面一动不动。 */
+  if (gltf.animations.length) {
+    const renamed = new Map();
+    let nodeNo = 0;
+    gltf.scene.traverse((o) => {
+      if (o.name) return;
+      const name = `h3d_node_${nodeNo++}`;
+      renamed.set(o.uuid, name);
+      o.name = name;
+    });
+    for (const clip of gltf.animations) {
+      for (const track of clip.tracks) {
+        for (const [uuid, name] of renamed) {
+          if (track.name === uuid || track.name.startsWith(`${uuid}.`)) {
+            track.name = name + track.name.slice(uuid.length);
+            break;
+          }
+        }
+      }
+    }
+  }
 
   const parts = [];
   /* 槽名：优先 GLB 材质名（美术就是按它认部件的），其次网格名。
@@ -260,6 +289,23 @@ async function loadGlb(desc, texId) {
     uvMeters: desc.uvMeters ?? [1, 1],
     up: desc.up ?? 'y',
     fileMats,
+    /* 动画片段：这一段是**资产级**元数据，来自 GLB 的 animations[]。
+       three 给的是 AnimationClip[]，名字可能是空的，也可能带奇怪字符
+       （示例的 ceiling_fan_free 里就有 `3|PlaneAction`）—— 所以对外用下标做稳定 key，
+       名字只拿来显示。 */
+    animations: gltf.animations.map((clip, i) => ({
+      key: String(i),
+      name: clip.name || `animation_${i}`,
+      duration: clip.duration,
+      tracks: clip.tracks.length,
+    })),
+    /* 有动画就保留节点树：合并后的 geometry 已经拍平，AnimationClip 的轨道目标
+       （节点 TRS / morph）在里面找不到对应物。带动画的物件改由 actors 挂载点渲染。 */
+    hierarchy: gltf.animations.length ? {
+      scene: gltf.scene,
+      clips: gltf.animations,
+      shift: [...shift],
+    } : null,
   };
 }
 
@@ -287,6 +333,30 @@ let warnings = [];
 let fileMaterialIds = new Set();
 /** 装配完成后由界面层接一段（清选中、清缓存）；装配本身不认识 UI */
 let onSceneReloaded = null;
+/** 环境时间（太阳/月亮）。底部才建，装配回调里用可选链 —— 初始装配早于它 */
+let mood = null;
+
+/* ── 动画（B 方案：调用者给节点树，库管时间轴）────────────────────────
+ * 调用者只负责 clone 带动画 GLB 的节点树、挂到 renderer.actors，并把每件的 root
+ * 通过 IRItem.animationRoot 交给库。mixer、播放状态、逐帧推进全在库里：
+ *   renderer.setAnimations([...]) 改状态，renderer.render(dt) 推进，
+ *   renderer.describe().animations 给 UI 列片段，renderer.animations 读回状态。
+ * 场景 JSON 只存 { clip, on, loop } 这类引用，不采样矩阵。 */
+/** 换场景前清掉 actors：几何/材质由调用者释放，贴图归库（随 setScene 释放） */
+function clearActors() {
+  const geos = new Set();
+  const mats = new Set();
+  for (const child of [...renderer.actors.children]) {
+    child.traverse((o) => {
+      if (!o.isMesh) return;
+      if (o.geometry) geos.add(o.geometry);
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m) mats.add(m);
+    });
+    renderer.actors.remove(child);
+  }
+  for (const g of geos) g.dispose();
+  for (const m of mats) m.dispose();
+}
 
 const isFileAlias = (v) => v === 'file';
 
@@ -296,9 +366,8 @@ function buildProxies(nextIr, nextAssets) {
   const nextPickables = [];
   const nextProxies = new Map();
   for (const p of nextIr.items) {
-    /* 壳体固定：地板、墙、窗、门洞不参与拾取，也不允许拖动。
-       拾取代理只给可移动家具建。 */
-    if (p.fixed) continue;
+    /* 壳体（地板/墙/窗/门）也建拾取盒：它们**能选中**（改材质、开门），
+       只是不能拖动 —— 拖动由 pointerdown 里的 fixed 判断挡掉。 */
     const a = nextAssets[p.asset];
     const b = a?.bounds;
     if (!b) continue;
@@ -320,6 +389,163 @@ function buildProxies(nextIr, nextAssets) {
   return { pickables: nextPickables, proxies: nextProxies };
 }
 
+/* ── 隔断门：一个物件、三个子部件 ─────────────────────────────────────
+ * 门框 / 门板 / 把手是同一件 `door` 的三个子部件 —— 和 GLB 家具同一形态：
+ * 一件物件、一套资产、三个材质槽（框 / 板 / 把手）。
+ *
+ * 门板要能单独转，所以走**层级**路径（renderer.actors）：三者烤成一份静态
+ * 几何只有一个矩阵，门就开不了。层级里框是静止 mesh，门板 + 把手挂在 `hinge`
+ * 下；两条 clip（开门 / 关门）驱动 hinge 的旋转，和 GLB 动画走同一条通道。
+ *
+ * 尺寸写死在这里（固定壳体，只有一扇门）；三个槽的材质存在 item.door.mats 里。 */
+const DOOR_W = 0.9;        // 门洞净宽（场景 y）
+const DOOR_H = 2.25;       // 门洞净高（场景 z）
+const DOOR_FW = 0.05;      // 框宽（贴洞边那一圈）
+const DOOR_FD = 0.18;      // 框深（比墙厚，两面各凸出一点）
+const DOOR_LW = 0.79;      // 门板宽
+const DOOR_LH = 2.17;      // 门板高
+const DOOR_LD = 0.04;      // 门板厚
+const DOOR_KR = 0.03;      // 把手球半径
+const DOOR_MS = 720;
+const DOOR_OPEN_DEG = -90; // 负 = 往 +x 开（俯视顺时针）
+const DOOR_SLOT_NAMES = ['框', '板', '把手'];
+const DOOR_SLOT_KEYS = ['frame', 'leaf', 'knob'];
+
+/** 三个槽的默认材质；item.door.mats 里存覆盖值 */
+const DOOR_MAT_DEFAULTS = {
+  frame: { color: '#e3ddd1', roughness: 0.6, metalness: 0 },
+  leaf: { color: '#e3ddd1', roughness: 0.6, metalness: 0 },
+  knob: { color: '#3c3f45', roughness: 0.35, metalness: 0.8 },
+};
+
+const door = {
+  angle: 0,       // 当前角度（度，0 = 关），每帧从 hinge 采样
+  hinge: null,    // clone 出来的 hinge 节点（动画驱动它）
+  mats: null,     // { frame, leaf, knob } 三个 three 材质
+};
+
+/** 门的一段旋转 clip：绕**库 Y 轴**（= 场景竖直轴）的四元数关键帧。
+ *  用 easeInOutQuad 采样成 9 个关键帧；用四元数而不是欧拉，避免插值走远路。 */
+function doorClip(name, fromDeg, toDeg, ms) {
+  const N = 8;
+  const times = [];
+  const values = [];
+  for (let i = 0; i <= N; i++) {
+    const t = i / N;
+    const e = t < 0.5 ? 2 * t * t : 1 - ((-2 * t + 2) ** 2) / 2;
+    const deg = fromDeg + (toDeg - fromDeg) * e;
+    const half = (deg * Math.PI) / 360;
+    times.push(t * (ms / 1000));
+    values.push(0, Math.sin(half), 0, Math.cos(half));
+  }
+  return new THREE.AnimationClip(name, ms / 1000, [
+    new THREE.QuaternionKeyframeTrack('hinge.quaternion', times, values),
+  ]);
+}
+
+/** 建门的层级资产：框（三根合并）/ 门板 / 把手（两个球合并）。
+ *  局部坐标是**库 Y-up**：场景 (x, y, z) → (x, z, −y)，z 都相对门洞中心。 */
+function buildDoorAsset(item) {
+  const mats = {};
+  for (const [k, def] of Object.entries(DOOR_MAT_DEFAULTS)) {
+    mats[k] = new THREE.MeshStandardMaterial({ ...def, ...(item.door?.mats?.[k] ?? {}) });
+  }
+
+  const halfW = DOOR_W / 2;
+  const halfH = DOOR_H / 2;
+  const innerY = halfW - DOOR_FW;     // 门板靠合页那条边（场景 y）
+  const lib = (x, y, z) => [x, z, -y];
+
+  /* 框：左右两根 + 上框，合并成一份几何（一个槽） */
+  const frameParts = [];
+  for (const s of [-1, 1]) {
+    const g = new THREE.BoxGeometry(DOOR_FD, DOOR_H - DOOR_FW, DOOR_FW);
+    const p = lib(0, s * (halfW - DOOR_FW / 2), (DOOR_H - DOOR_FW) / 2 - halfH);
+    g.translate(p[0], p[1], p[2]);
+    frameParts.push(g);
+  }
+  {
+    const g = new THREE.BoxGeometry(DOOR_FD, DOOR_FW, DOOR_W);
+    const p = lib(0, 0, DOOR_H - DOOR_FW / 2 - halfH);
+    g.translate(p[0], p[1], p[2]);
+    frameParts.push(g);
+  }
+  const frameGeo = mergeGeometries(frameParts, false);
+  for (const g of frameParts) g.dispose();
+
+  /* 门板：box 的库尺寸 = (厚, 高, 宽) */
+  const leafGeo = new THREE.BoxGeometry(DOOR_LD, DOOR_LH, DOOR_LW);
+  /* 把手：两个球，各在门板一侧 */
+  const knobParts = [];
+  for (const s of [-1, 1]) {
+    const g = new THREE.SphereGeometry(DOOR_KR, 16, 12);
+    const p = lib(s * (DOOR_LD / 2 + DOOR_KR / 2 + 0.01), 0, 0);
+    g.translate(p[0], p[1], p[2]);
+    knobParts.push(g);
+  }
+  const knobGeo = mergeGeometries(knobParts, false);
+  for (const g of knobParts) g.dispose();
+
+  const root = new THREE.Group();
+  root.name = 'door-asset';
+  const frameMesh = new THREE.Mesh(frameGeo, mats.frame);
+  frameMesh.name = 'door-frame';
+  root.add(frameMesh);
+
+  /* hinge 在门板靠洞边那条竖轴上；门板与把手相对它定位 */
+  const hinge = new THREE.Group();
+  hinge.name = 'hinge';
+  const hp = lib(0, innerY, 0);
+  hinge.position.set(hp[0], hp[1], hp[2]);
+
+  const leafMesh = new THREE.Mesh(leafGeo, mats.leaf);
+  leafMesh.name = 'door-leaf';
+  const lp = lib(0, DOOR_LW / 2, DOOR_LH / 2 + 0.005 - halfH);
+  leafMesh.position.set(lp[0], lp[1], lp[2]);
+
+  const knobMesh = new THREE.Mesh(knobGeo, mats.knob);
+  knobMesh.name = 'door-knobs';
+  const kp = lib(0, DOOR_LW - 0.09, 1.0 - halfH);
+  knobMesh.position.set(kp[0], kp[1], kp[2]);
+
+  hinge.add(leafMesh, knobMesh);
+  root.add(hinge);
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+  });
+
+  return {
+    /* 占位几何：IR 条目 visible:false，只用来让库建可寻址的 mesh 与算 bounds */
+    geometry: frameGeo,
+    bounds: [[-DOOR_FD / 2, -halfH, -halfW], [DOOR_FD / 2, halfH, halfW]],
+    slots: 3,
+    slotNames: DOOR_SLOT_NAMES,
+    uvMeters: [1, 1],
+    doorMats: mats,
+    hierarchy: {
+      scene: root,
+      shift: [0, 0, 0],
+      clips: [
+        doorClip('开门', 0, DOOR_OPEN_DEG, DOOR_MS),
+        doorClip('关门', DOOR_OPEN_DEG, 0, DOOR_MS),
+      ],
+    },
+  };
+}
+
+/** 每帧从 hinge 采角度：只给面板与回归读，渲染由节点动画直接驱动 */
+function tickDoor() {
+  if (!door.hinge) return;
+  const q = door.hinge.quaternion;
+  /* 纯 Y 轴旋转：q = (0, sin(θ/2), 0, cos(θ/2))；q 与 −q 等价，归一化到 [−180,180] */
+  let deg = (2 * Math.atan2(q.y, q.w) * 180) / Math.PI;
+  while (deg > 180) deg -= 360;
+  while (deg < -180) deg += 360;
+  door.angle = deg;
+}
+
 /** 场景文件里的整件覆盖（example 自己的扩展字段，不是库的概念）接回库 */
 function applyOverridesFromSpec() {
   const list = [];
@@ -330,6 +556,8 @@ function applyOverridesFromSpec() {
 }
 
 async function buildFromSpec() {
+  /* 旧 actors 里引用的是上一批 GLB 的贴图；必须在 setScene 释放它们之前摘掉 */
+  clearActors();
   const nextAssets = {};
   for (const [id, d] of Object.entries(spec.shapes)) {
     const g = makeShape(d);
@@ -342,10 +570,63 @@ async function buildFromSpec() {
     nextAssets[id] = await loadGlb(d, texIds.texId);
   }
 
+  /* 隔断门：一个物件三块子部件，走层级路径（和带动画 GLB 一模一样） */
+  const doorItem = spec.items.find((i) => i.asset === 'door-asset');
+  if (doorItem) nextAssets['door-asset'] = buildDoorAsset(doorItem);
+
   /* GLB 的"文件"材质也登记成 IR 材质：这样物件能像引用内建材质一样引用它，
      一个 `materials: ['file']` 就表示"这个物件的每个槽都用 GLB 原材质"。
      文件材质的编辑（颜色/粗糙度）只存**乘数**在 `spec.glb[id].slotTint` 里 ——
      贴图 id 是每次装配现场发的号，存进 JSON 下次就对不上了。 */
+  /* IR 资产级 clip 定义：three 的 AnimationClip 只是普通对象，和 geometry/texture
+     一样现场构造；每件物件各自的节点树在下面建，库用 animationRoot 逐件建 mixer。 */
+  for (const a of Object.values(nextAssets)) {
+    if (!a.hierarchy) continue;
+    a.clips = a.hierarchy.clips.map((clip, i) => ({
+      key: String(i), clip, name: a.animations?.[i]?.name ?? clip.name ?? String(i),
+    }));
+  }
+
+  /* 带动画的物件：节点树挂进 actors，必须在 setScene 之前挂好（库算包围盒时要算进去）。
+     同资产的多件必须各自 clone —— 一件一个 mixer，共用 root 会互相写同一棵树。 */
+  const animationRoots = new Map();
+  /* 门的真实几何也要参与拾取：开 90° 后门板已经不在 AABB 里，只靠代理盒点不中 */
+  const doorPickMeshes = [];
+  door.hinge = null;
+  door.mats = null;
+
+  for (const p of spec.items) {
+    const asset = nextAssets[p.asset];
+    if (!asset?.hierarchy) continue;
+    const root = new THREE.Group();
+    root.name = `actor:${p.id}`;
+    root.matrixAutoUpdate = false;
+    root.matrix.fromArray(matrixOf(p));
+    /* SkeletonUtils.clone 会连骨骼一起复制；普通 Object3D.clone 对 SkinnedMesh 是错的 */
+    const inner = cloneSkeleton(asset.hierarchy.scene);
+    /* loadGlb 为了让家具立在 y=0 做过枢轴平移，层级这份要做同样的平移才对齐 */
+    inner.position.add(new THREE.Vector3(...asset.hierarchy.shift));
+    root.add(inner);
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.receiveShadow = true;
+    });
+    animationRoots.set(p.id, root);
+    renderer.actors.add(root);
+
+    if (p.asset === 'door-asset') {
+      /* 门：记住动画驱动的 hinge 与三个槽的材质；真实几何进拾取 */
+      door.hinge = root.getObjectByName('hinge');
+      door.mats = asset.doorMats;
+      root.traverse((o) => {
+        if (!o.isMesh) return;
+        o.name = p.id;
+        doorPickMeshes.push(o);
+      });
+    }
+  }
+
   const nextMaterials = { ...spec.materials };
   const nextFileIds = new Set();
   for (const [aid, a] of Object.entries(nextAssets)) {
@@ -380,19 +661,37 @@ async function buildFromSpec() {
     materials: nextMaterials,
     textures: texIds.textures,
     items: spec.items.map((p) => {
-      const slots = nextAssets[p.asset]?.slots ?? 1;
+      const asset = nextAssets[p.asset];
+      const slots = asset?.slots ?? 1;
       const slotMats = Array.from({ length: slots }, (_, i) => {
         const list = p.materials ?? [];
         const v = list.length ? list[Math.min(i, list.length - 1)] : null;
         return isFileAlias(v) ? `file-${p.asset}-${i}` : v;
       });
+      /* 有动画的件由 actors 里的节点树渲染；IR 这条只保留 id / 矩阵 / 包围盒，
+         visible:false 让库建出可寻址的 Mesh 但不画、也不进实例组。 */
+      const animated = Boolean(asset?.hierarchy);
+      /* 窗光板是"假天空"：它既不投影、也不该接影子 —— 是一块发光的面，
+         不是玻璃。让它吃阴影，太阳/月亮从背面打过来时会在边缘压出一圈虚线
+         （阴影贴图在薄框边上的走样），夜里尤其明显。 */
+      const isSkyCard = p.asset === 'window';
+      /* 门的两条 clip 是"动作"不是"循环"：默认 loop=false，播完停在末帧 */
+      const isDoor = p.asset === 'door-asset';
       return {
         id: p.id,
         asset: p.asset,
         matrix: matrixOf(p),
         materials: slotMats,
         fixed: p.fixed === true,
-        renderState: p.renderState ?? {},
+        renderState: {
+          ...(p.renderState ?? {}),
+          ...(animated ? { visible: false } : {}),
+          ...(isSkyCard ? { castShadow: false, receiveShadow: false } : {}),
+        },
+        animationRoot: animationRoots.get(p.id),
+        animation: isDoor
+          ? { clips: [{ clip: '0', on: false, loop: false }, { clip: '1', on: false, loop: false }] }
+          : p.animation,
       };
     }),
     /* 场景文件里的灯 pos / target / shadowFocus 是 Z-up 场景坐标，
@@ -428,7 +727,7 @@ async function buildFromSpec() {
   materials = nextMaterials;
   textures = texIds.textures;
   ir = nextIr;
-  pickables = next.pickables;
+  pickables = next.pickables.concat(doorPickMeshes);
   proxies = next.proxies;
   fileMaterialIds = nextFileIds;
   itemsById = new Map(nextIr.items.map((it) => [it.id, it]));
@@ -443,6 +742,7 @@ async function buildFromSpec() {
     rotEdit.set(p.id, p.rot ? [...p.rot] : [0, 0, 0]);
   }
   labels = new Map(spec.items.map((it) => [it.id, it.label ?? it.id]));
+
   warnings = renderer.setScene(nextIr);
   applyOverridesFromSpec();
 }
@@ -468,9 +768,9 @@ if (LOW_Q) {
 }
 
 const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 200);
-camera.position.set(9, 6.2, 10);
+camera.position.set(5.4, 5, 9.6);
 const controls = new OrbitControls(camera, canvas);
-controls.target.set(-0.4, 1, -0.5);
+controls.target.set(-1, 0.85, 0.3);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
 controls.minDistance = 2;
@@ -483,10 +783,14 @@ controls.addEventListener('change', () => {
   renderer.setPipeline({ dofFocus: Math.max(0.5, camera.position.distanceTo(controls.target)) });
 });
 
+/* 画布尺寸变了要让帧窗口重新开始测（窗口拉大 = 填充率直接翻倍）。
+   用钩子而不是直接调：这里在模块求值中途，帧计时/自适应那段还没定义。 */
+let onCanvasResize = null;
 const resize = () => {
   const w = canvas.clientWidth, h = canvas.clientHeight;
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
+  onCanvasResize?.();
 };
 resize();
 addEventListener('resize', resize);
@@ -585,6 +889,23 @@ selRoot.add(selSolid);
 selRoot.visible = false;
 renderer.overlay.add(selRoot);
 
+/* 自身深度代理：用选中物件的**真实几何**只写深度、不写颜色。
+   叠加层由库在主链之后、干净深度上单独渲染 —— 没有它，蓝框谁都不被挡；
+   有了它，只有框落在物件背面时才消失，也就是"只被自己遮挡"。
+   不能拿拾取盒（AABB）顶替：它和蓝框共面，会 z-fighting 出条纹。 */
+/* 没有选中时占位用的空几何（真正渲染时换成选中物件的 asset.geometry） */
+const SHARED_EMPTY_GEO = new THREE.BufferGeometry();
+const selDepthMat = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
+const selDepth = new THREE.Mesh(SHARED_EMPTY_GEO, selDepthMat);
+selDepth.frustumCulled = false;
+selDepth.matrixAutoUpdate = false;
+selDepth.renderOrder = 18;          // 先写深度，蓝框（20）再按它做 depthTest
+const selDepthRoot = new THREE.Group();
+selDepthRoot.matrixAutoUpdate = false;
+selDepthRoot.add(selDepth);
+selDepthRoot.visible = false;
+renderer.overlay.add(selDepthRoot);
+
 /* ── 槽位示意框（黄）──────────────────────────────────────────────────
  *
  * 材质槽是库的概念，画面上本来没有对应物。一件 GLB 合并后是一套几何 + groups，
@@ -668,7 +989,9 @@ let selGeoKey = '';
 
 const BASE_NAMES = {
   oak: '橡木', walnut: '胡桃木', darkwood: '深色木', whiteoak: '白橡',
-  plaster: '石灰洗', limewash: '石灰洗', clay: '黏土涂料', paint: '乳胶漆',
+  /* plaster 与 limewash 是两种基底（配色不同），显示名不能撞：
+     撞了 baseOptions 会按名字去重，墙面的 plaster 就从下拉里消失、显示成"无" */
+  plaster: '石膏灰泥', limewash: '石灰洗', clay: '黏土涂料', paint: '乳胶漆',
   boucle: '圈绒', rug: '短绒', shortpile: '短绒', fabric: '织物',
   linen: '亚麻', velvet: '丝绒', generic: '纯色', rust: '锈蚀金属',
   glass: '玻璃', pane: '玻璃',
@@ -788,6 +1111,142 @@ for (const p of renderParams) {
 }
 refreshDeps();
 
+/* ── 自适应像素比（`quality.dprCap`）────────────────────────────────────
+ *
+ * 为什么需要：AO / 雾 / 辉光 / 调色都是**全屏 pass**，成本 ≈ 像素数。窗口拉到 2K、
+ * 或者高分屏（dpr=2）下，光栅化面积是 1280 窗口的 4~9 倍 —— 实测同一机位
+ * 从 1280² 的 6ms 涨到 3840² 的 23ms。**掉帧不是因为场景重，是因为填充率。**
+ *
+ * 库不替调用者降档（它只暴露 `dprCap`，见 quality.ts 的头注释），所以降不降在
+ * 这一层按**实测 raf 间隔**决定。
+ *
+ * 判据用 **p50 / p75 而不是 p95**：截图、切标签页、GC 都会在 p95 上留下几十毫秒的
+ * 尖峰，拿 p95 决策会被一次截图带偏（实测连拍 8 张就掉到 0.75，而帧率其实一直 60）。
+ *   · p50 > 1.15×刷新间隔，连续两次 → 降 0.25（只改像素比，不重建、不重编译）
+ *   · p75 贴着刷新间隔（还有余量），连续八次且过了冷静期 → 升 0.25
+ * 刷新间隔用窗口里最快那 5% 的帧估（60Hz≈16.7，144Hz≈6.9），别硬编码。
+ * 降档后回升有"冷静期"（5s 起步、逐次翻倍到 60s），避免在临界点来回跳。
+ *
+ * 手动拖过「像素比上限」滑杆、或者 `setView` 复原过画质，就停用自动（HUD 显示"手动"）——
+ * 用户接管了就不该再被改回去。
+ */
+const dprParam = renderParams.find((p) => p.key === 'quality.dprCap');
+/* 上限不超过 2：再高只是把同一个像素画四遍，家装材质看不出差别 */
+const dprCeil = () => Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+/* 下限到 0.75：dpr=1 的 4K 窗口没有别的地板可退，再往上就只能关效果了。
+   0.75 的画面只是轻微发软，换来的填充率是 1.8 倍 */
+const DPR_MIN = 0.75;
+const DPR = {
+  auto: !LOW_Q,
+  /* 起手先压到 1.5：dpr=2 的屏幕少花一半填充率，画面上只是极轻微的发软 */
+  value: LOW_Q ? 1 : Math.min(dprCeil(), 1.5),
+  at: 0,
+  down: 0,
+  up: 0,
+  /* 降档后的"冷静期"：每次降档翻倍（5s → 10s → … → 60s），
+     防止在临界点上反复升降（画面忽清忽糊比稳定低一档更难受） */
+  hold: 0,
+  /* 在这台机器上"跑不动过"的档位：升档跳过它们，不再交学费 */
+  bad: new Set(),
+};
+
+/** 写像素比 + 把面板滑杆同步过去（程序赋值不触发 input 事件，所以不会被当成"手动"） */
+const setDpr = (v) => {
+  const value = Math.round(v * 100) / 100;
+  if (dprParam) {
+    paramState[dprParam.key] = value;
+    const row = paramRows.get(dprParam.key);
+    const inp = row?.querySelector('input');
+    const val = row?.querySelector('.val');
+    if (inp) inp.value = String(value);
+    if (val) val.textContent = fmtNum(value);
+  }
+  renderer.setQuality({ dprCap: value });
+};
+
+if (dprParam) {
+  /* 手动改 = 停用自动。拖到 0（不设限）也一样 —— 那是明确的选择 */
+  const inp = paramRows.get(dprParam.key)?.querySelector('input');
+  inp?.addEventListener('input', () => { DPR.auto = false; });
+  inp?.addEventListener('change', () => { DPR.auto = false; });
+}
+if (!LOW_Q) setDpr(DPR.value);
+
+/** 只统计"正常帧"的分位数：截图（readback 要几十毫秒）、GC、切标签页都会留下 100ms+ 的
+ *  假帧，把它们算进 p50 会让自适应误判成"渲染跟不上"。真渲染慢是**整片**都慢。 */
+const ftPctClean = (q) => {
+  const a = [];
+  for (let i = 0; i < ftCount; i++) if (ftMs[i] > 0 && ftMs[i] < 100) a.push(ftMs[i]);
+  if (a.length < 40) return 0;
+  a.sort((x, y) => x - y);
+  return a[Math.min(a.length - 1, Math.round(q * (a.length - 1)))];
+};
+
+/** 每 600ms 看一次帧窗口；返回 true 表示刚改过档
+ *
+ * 判据用 **p50 / p75 而不是 p95**：截图、切标签页、GC 都会在 p95 上留下 50~100ms 的尖峰，
+ * 拿 p95 决策会被一次截图带偏（实测连拍 8 张就掉到 0.75，而帧率其实一直是 60）。
+ * p50 回答的是"多数帧有多快"，正是分辨率该跟的量。
+ */
+const adaptDpr = (now) => {
+  if (!DPR.auto || ftCount < 60 || now - DPR.at < 600) return false;
+  /* 刷新间隔：窗口里最快那 5% 的帧，夹在 6.9（144Hz）~16.7（60Hz）之间 */
+  const vsync = Math.min(16.7, Math.max(6.9, ftPctClean(0.05)));
+  const p50 = ftPctClean(0.5);
+  const p75 = ftPctClean(0.75);
+  if (!vsync || !p50) return false;
+  /* "慢"有两种形态，都得抓：
+     · 整片慢：p50 本身超过 1.15 个刷新间隔；
+     · 混合帧（GPU 卡在 vsync 边缘）：raf 把 p50 钉在 16.7，但一半以上的帧
+       在跳票（16.7 / 33.3 各一半）—— 此时 p75 已经溢出，p50 却看不出来。
+       实测 dpr=1.25 的虚拟机就是这种形态：fps 40、p50 16.8、p95 34.9。 */
+  const slow = p50 > vsync * 1.15 || p75 > vsync * 1.5;
+  const fast = p75 > 0 && p75 <= vsync * 1.06;   // 四分之三的帧贴着 vsync = 还有余量
+  let up = false;
+  if (slow && DPR.value > DPR_MIN + 0.001) {
+    DPR.up = 0;
+    if (++DPR.down < 2) return false;
+  } else if (fast && DPR.value < dprCeil() - 0.001) {
+    /* 这台机器刚才在这一档跑不动过 → 升回去只会再降一次（忽清忽糊）。
+       手动接管后 bad 不再生效；用户想试更高的档位，自己拖滑杆。 */
+    const nextLevel = Math.round((DPR.value + 0.25) * 100) / 100;
+    if (DPR.bad.has(nextLevel)) { DPR.up = 0; return false; }
+    DPR.down = 0;
+    if (now - DPR.at < DPR.hold) return false;
+    if (++DPR.up < 8) return false;
+    up = true;
+  } else {
+    DPR.down = 0;
+    DPR.up = 0;
+    return false;
+  }
+  const next = up
+    ? Math.min(dprCeil(), DPR.value + 0.25)
+    : Math.max(DPR_MIN, DPR.value - 0.25);
+  DPR.down = 0;
+  DPR.up = 0;
+  DPR.at = now;
+  if (!up) {
+    /* 降过一次，下次尝试回升就多等一会儿：反复升降比一直低一档更难受 */
+    DPR.hold = DPR.hold ? Math.min(60000, DPR.hold * 2) : 5000;
+    /* 被降掉的这一档记为"在这台机器上跑不动"，不再升回去 */
+    DPR.bad.add(DPR.value);
+  }
+  DPR.value = Math.round(next * 100) / 100;
+  setDpr(DPR.value);
+  /* 换档后旧样本（按旧分辨率测的）没有参考价值 */
+  ftReset();
+  return true;
+};
+
+/* 窗口尺寸变了：帧窗口与迟滞计数一起清零，下一轮按新面积重测 */
+onCanvasResize = () => {
+  DPR.down = 0;
+  DPR.up = 0;
+  DPR.at = 0;
+  ftReset();
+};
+
 /* ── 场景文件：导入本地 GLB / 把编辑保存回本地 ─────────────────────────
  *
  * 这个页面是**开发期编辑器**：场景本身就是仓库里的 `scenes/showroom.json`，
@@ -843,9 +1302,12 @@ const uniqueId = (seed, taken) => {
  * 旋转，但字符串差很多（`-180, 10, -180`）—— 没编辑过的东西不应被规范化的格式洗掉。
  */
 function syncSpec() {
+  const animStatus = new Map(renderer.animations.map((a) => [a.id, a]));
   for (const p of spec.items) {
     const proxy = proxies.get(p.id);
-    if (proxy) {
+    /* 固定壳体不写回变换：它们的代理只是拾取盒，位置由场景文件固定
+       （门板还会被开门动画摆到别的角度） */
+    if (proxy && !p.fixed) {
       const authored = new THREE.Matrix4().fromArray(matrixOf(p));
       const current = proxy.matrix;
       if (!matricesEqual(current, authored)) {
@@ -923,6 +1385,24 @@ function syncSpec() {
     } else {
       delete p.overrides;
     }
+
+    /* 动画只存引用和播放参数：clip key 是 GLB 里的下标，不是采样出来的矩阵。
+       状态从库读回；全默认（没播、都循环、speed=1、time=0）就不写，避免 diff 噪声。 */
+    const ast = animStatus.get(p.id);
+    const dirty = ast && (ast.clips.some((c) => c.on || !c.loop)
+      || ast.speed !== 1 || ast.time > 0);
+    /* 门的两条 clip 天生 loop=false，不能因此判成"用户改过"；
+       而且开合状态本来就不落盘（重新装配即关门），所以门一律不写 animation。 */
+    const isDoorItem = p.asset === 'door-asset';
+    if (asset.hierarchy && !isDoorItem && dirty) {
+      p.animation = {
+        clips: ast.clips.map((c) => ({ clip: c.clip, on: c.on, loop: c.loop })),
+        ...(ast.speed !== 1 ? { speed: round4(ast.speed) } : {}),
+        ...(ast.time > 0 ? { time: round4(ast.time) } : {}),
+      };
+    } else {
+      delete p.animation;
+    }
   }
 }
 
@@ -937,6 +1417,7 @@ async function saveScene() {
         body: json,
       });
       if (!r.ok) throw new Error(await r.text());
+      specAtLoad = JSON.stringify(spec);
       edStatus(`已写回 scenes/showroom.json · ${(json.length / 1024).toFixed(1)} KB`, 'ok');
     } catch (e) {
       edStatus(`写回失败：${e.message}`, 'err');
@@ -948,6 +1429,7 @@ async function saveScene() {
   a.download = 'showroom.json';
   a.click();
   URL.revokeObjectURL(a.href);
+  specAtLoad = JSON.stringify(spec);   // 下载出来的就是当前内存里的场景
   edStatus('已下载 showroom.json（无写接口，需手动替换 scenes/）', 'warn');
 }
 
@@ -1030,10 +1512,19 @@ document.getElementById('edFile').addEventListener('change', async (e) => {
   for (const f of files) await importGlbFile(f);
 });
 document.getElementById('edSave').addEventListener('click', () => { saveScene(); });
+/** 输入框/下拉里按 Del 或 Backspace 是编辑文本，不能顺手把物件删了 */
+const isTypingTarget = (el) => el instanceof HTMLElement && (
+  el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
 addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
     saveScene();
+  }
+  if ((e.key === 'Delete' || e.key === 'Backspace')
+      && !e.ctrlKey && !e.metaKey && !e.altKey && !isTypingTarget(e.target)
+      && selectedId != null) {
+    e.preventDefault();          // Backspace 在有些浏览器里会触发后退
+    deleteSelected();
   }
 });
 
@@ -1164,6 +1655,12 @@ const slotSelectHtml = (item, asset, i, entry) => {
   if (asset.fileMats?.[i]) opts.push(['file', '文件']);
   opts.push(['none', '无']);
   for (const [name, label] of baseOptions()) opts.push([`base:${name}`, label]);
+  /* 兜底：当前基底必须出现在下拉里。显示名撞车被去重时，没有这一项浏览器会
+     自动落到第一项上 —— 看着像"材质丢了"，其实是下拉没有这个值。 */
+  if (!opts.some(([v]) => v === current)) {
+    const name = current.replace(/^base:/, '');
+    opts.unshift([current, BASE_NAMES[name] ?? name]);
+  }
   return opts.map(([v, l]) => `<option value="${v}"${v === current ? ' selected' : ''}>${l}</option>`).join('');
 };
 
@@ -1445,6 +1942,71 @@ function renderWholeParams(item, asset) {
   host.appendChild(reset);
 }
 
+/**
+ * 动画片段列表（资产级 clip 元数据 + 物件级播放状态）。
+ *
+ * 和材质槽的区别要在 UI 上说清：槽是"第几块用什么料"，动画是"整棵节点树按哪个
+ * 片段动"。默认全关，列表只是把 GLB 里存在的片段摆出来，不自动播。
+ * 家装场景不暴露权重：勾选 = 完整播放。这里只改动画容器，不重建整张卡片
+ * —— 否则刚点开的材质下拉会被关掉。
+ */
+/** 动画片段：一行一段，**播放 / 停止**两个按钮（不再用勾选表示播放）。
+ *  clip 清单与状态都从库读。点播放时先把同一物件的其它片段停掉 ——
+ *  两条 clip 同时驱动一棵节点树只会互相覆盖（门就是典型：开门 / 关门互斥）。
+ *  循环是"播完要不要重来"的开关，也做成按钮，整行没有勾选框。 */
+function renderAnimations(item, asset) {
+  const host = cardEl.querySelector('#animList');
+  if (!host) return;
+  const clips = renderer.describe().animations[item.asset] ?? [];
+  if (!clips.length) {
+    host.innerHTML = '<div class="empty">这个物件没有动画片段。</div>';
+    return;
+  }
+
+  const stateOf = (key) => renderer.animations.find((a) => a.id === item.id)
+    ?.clips.find((x) => x.clip === key) ?? { on: false, loop: true, playing: false };
+
+  /* 每次操作后整块重画：按钮状态（在播 / 可停 / 循环）全部由库读回，不自己缓存 */
+  const paint = () => {
+    host.textContent = '';
+    for (const c of clips) {
+      const st = stateOf(c.key);
+      const row = document.createElement('div');
+      row.className = 'animrow';
+      row.innerHTML = `<span class="anm" title="${escHtml(c.name)} · ${c.tracks} 条轨道">${escHtml(c.name)}</span>`
+        + `<span class="adur">${c.duration.toFixed(1)}s</span>`
+        + `<button class="abtn play${st.on ? ' on' : ''}" type="button" data-play="${c.key}" title="从头播放这一段">播放</button>`
+        + `<button class="abtn" type="button" data-stop="${c.key}"${st.on ? '' : ' disabled'} title="停止（停在当前帧，再播从头开始）">停止</button>`
+        + `<button class="abtn loop${st.loop ? ' on' : ''}" type="button" data-loop="${c.key}" title="播完是否重头再来">循环</button>`;
+      host.appendChild(row);
+    }
+
+    host.querySelectorAll('button[data-play]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const patches = clips
+          .filter((c) => c.key !== b.dataset.play)
+          .map((c) => ({ id: item.id, clip: c.key, on: false }));
+        patches.push({ id: item.id, clip: b.dataset.play, on: true });
+        renderer.setAnimations(patches);
+        paint();
+      });
+    });
+    host.querySelectorAll('button[data-stop]').forEach((b) => {
+      b.addEventListener('click', () => {
+        renderer.setAnimations([{ id: item.id, clip: b.dataset.stop, on: false }]);
+        paint();
+      });
+    });
+    host.querySelectorAll('button[data-loop]').forEach((b) => {
+      b.addEventListener('click', () => {
+        renderer.setAnimations([{ id: item.id, clip: b.dataset.loop, loop: !stateOf(b.dataset.loop).loop }]);
+        paint();
+      });
+    });
+  };
+  paint();
+}
+
 /** 轻量切槽：只更新行高亮、标题、槽参数与黄框，**不重建下拉本身**。
  *  点开下拉那一刻就要选中这一槽，可重建 DOM 会把正在展开的原生下拉关掉。 */
 function selectSlot(i) {
@@ -1613,6 +2175,7 @@ function bindVecInputs(item, proxy, { rowId, resetId, kind, base, perPx, digits,
     apply([...base]);
   });
   show(read());
+  return { read, apply, show };
 }
 
 const wirePosition = (item, proxy) => bindVecInputs(item, proxy, {
@@ -1620,10 +2183,29 @@ const wirePosition = (item, proxy) => bindVecInputs(item, proxy, {
   base: posBaseOf(item), perPx: 0.01, digits: 2,
 });
 
-const wireRotation = (item, proxy) => bindVecInputs(item, proxy, {
-  rowId: 'rotRow', resetId: 'rotReset', kind: 'rot',
-  base: rotBaseOf(item), perPx: 0.5, digits: 1,
-});
+const wireRotation = (item, proxy) => {
+  const api = bindVecInputs(item, proxy, {
+    rowId: 'rotRow', resetId: 'rotReset', kind: 'rot',
+    base: rotBaseOf(item), perPx: 0.5, digits: 1,
+  });
+  /* 「Z旋转90」：沿场景 Z 轴（竖直轴）转 90°，从 +Z 往下看是顺时针 ——
+     右手的绕 +Z 正角在俯视图里是逆时针，所以取 -90°。
+     左乘 = 绕世界轴转，和物件自身朝向无关（先摆正再打转，像在平面图上转方向）；
+     转完再分解回面板的 XYZ 角度写进 rotEdit，面板显示与画面一致。 */
+  cardEl.querySelector('#rotZ90')?.addEventListener('click', () => {
+    /* 焦点先让出去，和「重置」一样：否则正在打字的那个框会被 show() 跳过不刷新 */
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    const deg = api.read();
+    const q = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(...deg.map((v) => v * Math.PI / 180), 'XYZ'),
+    );
+    q.premultiply(new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 0, 1), -Math.PI / 2,
+    ));
+    const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+    api.apply([e.x, e.y, e.z].map((v) => round4(v * 180 / Math.PI)));
+  });
+};
 
 function wireScale(item, proxy) {
   const row = cardEl.querySelector('#scaleRow');
@@ -1726,6 +2308,36 @@ function wireScale(item, proxy) {
   show(curScale());
 }
 
+/** 门的槽位编辑：直接改 three 材质（门走层级，不经库的 IR 材质通道），
+ *  同时把覆盖值写回 spec.items[].door.mats，保存/重载都带得走。 */
+function writeDoorMat(item, key, patch) {
+  const p = spec.items.find((x) => x.id === item.id);
+  if (!p) return;
+  p.door = p.door ?? {};
+  p.door.mats = p.door.mats ?? {};
+  p.door.mats[key] = { ...(p.door.mats[key] ?? {}), ...patch };
+}
+
+function wireDoorSlots(item) {
+  cardEl.querySelectorAll('[data-dcolor]').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const k = inp.dataset.dcolor;
+      if (door.mats?.[k]) door.mats[k].color.set(inp.value);
+      writeDoorMat(item, k, { color: inp.value });
+    });
+  });
+  cardEl.querySelectorAll('[data-drough]').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const k = inp.dataset.drough;
+      const v = Number(inp.value);
+      if (door.mats?.[k]) door.mats[k].roughness = v;
+      const val = cardEl.querySelector(`[data-dval="${k}"]`);
+      if (val) val.textContent = v.toFixed(2);
+      writeDoorMat(item, k, { roughness: v });
+    });
+  });
+}
+
 function renderCard() {
   const it = itemsById.get(selectedId);
   const asset = it && assets[it.asset];
@@ -1733,7 +2345,17 @@ function renderCard() {
 
   const proxy = proxies.get(selectedId);
   const size = worldSize(proxy.matrix.toArray(), asset.bounds);
-  const tris = Math.round((asset.geometry.getAttribute('position')?.count ?? 0) / 3);
+  let tris = Math.round((asset.geometry.getAttribute('position')?.count ?? 0) / 3);
+  /* 门：asset.geometry 只是占位（框），真实三角形在层级节点树里 */
+  if (asset.doorMats) {
+    tris = 0;
+    asset.hierarchy.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      const g = o.geometry;
+      const n = g.index ? g.index.count : (g.getAttribute('position')?.count ?? 0);
+      tris += Math.round(n / 3);
+    });
+  }
   const isGlb = Boolean(spec.glb[it.asset]);
   const slotCount = Math.max(1, asset.slots);
   if (activeSlot >= slotCount) activeSlot = -1;
@@ -1742,25 +2364,38 @@ function renderCard() {
   const slotName = (i) => asset.slotNames?.[i] ?? null;
   const headName = (i) => (slotName(i) ? `${i} · ${slotName(i)}` : `${i} 号槽`);
 
-  const slotsHtml = Array.from({ length: slotCount }, (_, i) => {
-    const entry = slotEntry(it, asset, i);
-    const nm = slotName(i);
-    return `<div class="slot${nm ? '' : ' nonm'}${i === activeSlot ? ' on' : ''}" data-slot="${i}">`
-      + `<span class="no" title="${nm ?? ''}">${i}</span>`
-      + (nm ? `<span class="snm" title="${nm}">${nm}</span>` : '')
-      + `<select data-slot="${i}">${slotSelectHtml(it, asset, i, entry)}</select></div>`;
-  }).join('');
+  /* 门是层级物件：三个子部件各自一个 three 材质，不走库的 IR 材质通道，
+     所以槽位面板换成"每槽一个颜色 + 粗糙度"，直接改 door.mats。 */
+  const isDoorAsset = it.asset === 'door-asset';
+  const slotsHtml = isDoorAsset
+    ? DOOR_SLOT_KEYS.map((k, i) => {
+      const m = door.mats?.[k];
+      if (!m) return '';
+      return `<div class="dslot" data-dslot="${k}">`
+        + `<span class="dname">${DOOR_SLOT_NAMES[i]}</span>`
+        + `<input type="color" value="#${m.color.getHexString()}" data-dcolor="${k}" title="改这一槽的颜色">`
+        + `<input type="range" min="0" max="1" step="0.01" value="${m.roughness}" data-drough="${k}" title="粗糙度">`
+        + `<span class="dval" data-dval="${k}">${m.roughness.toFixed(2)}</span></div>`;
+    }).join('')
+    : Array.from({ length: slotCount }, (_, i) => {
+      const entry = slotEntry(it, asset, i);
+      const nm = slotName(i);
+      return `<div class="slot${nm ? '' : ' nonm'}${i === activeSlot ? ' on' : ''}" data-slot="${i}">`
+        + `<span class="no" title="${nm ?? ''}">${i}</span>`
+        + (nm ? `<span class="snm" title="${nm}">${nm}</span>` : '')
+        + `<select data-slot="${i}">${slotSelectHtml(it, asset, i, entry)}</select></div>`;
+    }).join('');
 
-  cardEl.innerHTML = `
-    <div class="hd"><span class="nm">${labels.get(it.id) ?? it.id}</span><span class="id">${it.id}</span></div>
-    <div class="sub">${isGlb ? '外部 GLB' : '程序化几何'} · ${slotCount} 个材质槽${
-      it.fixed ? ' · 固定壳体' : ''
-    }</div>
-    <dl>
-      <dt>尺寸</dt><dd data-size>${size.map((v) => v.toFixed(2)).join(' × ')} m</dd>
-      <dt>位置</dt><dd data-pos>${fmtPos(proxy.matrix.toArray())}</dd>
-      <dt>三角</dt><dd>${tris.toLocaleString('en-US')}</dd>
-    </dl>
+  /* 壳体（地板/墙/窗/门）：不可复制删除、不可变换、没有整件覆盖 ——
+     卡片只留基本信息、动画片段和材质槽。 */
+  const shell = it.fixed === true;
+  const animClips = renderer.describe().animations[it.asset]?.length ?? 0;
+  const actHtml = shell ? '' : `
+      <div class="act">
+        <button class="abtn" id="objCopy" type="button" title="复制一份到相机正前方的地面，保留当前编辑">复制</button>
+        <button class="abtn danger" id="objDelete" type="button" title="删除选中物件（Del）">删除</button>
+      </div>`;
+  const transformHtml = shell ? '' : `
     <div class="sect">缩放<b><button class="rbtn" id="scaleReset" type="button" title="回到场景文件里记的缩放">重置</button><label class="uni" title="勾上后改一个轴，三个轴一起变"><input type="checkbox" id="uniScale">等比</label></b></div>
     <div class="scale" id="scaleRow">
       <span class="ax">X</span><input type="number" step="0.01" min="0.01" data-axis="x" title="按住左右拖动实时调，也可以直接输入">
@@ -1773,30 +2408,56 @@ function renderCard() {
       <span class="ax">Y</span><input type="number" step="0.01" data-axis="y" title="米；面板三轴全开放，画面拖动仍限制在水平面">
       <span class="ax">Z</span><input type="number" step="0.01" data-axis="z" title="米；按住左右拖动实时调（1px=0.01m）">
     </div>
-    <div class="sect">旋转<b><button class="rbtn" id="rotReset" type="button" title="回到场景文件里记的旋转">重置</button></b></div>
+    <div class="sect">旋转<b><button class="rbtn" id="rotZ90" type="button" title="沿场景 Z 轴（竖直轴）从上方看顺时针转 90°">Z旋转90</button><button class="rbtn" id="rotReset" type="button" title="回到场景文件里记的旋转">重置</button></b></div>
     <div class="scale" id="rotRow">
       <span class="ax">X</span><input type="number" step="1" data-axis="x" title="度；按住左右拖动实时调（1px=0.5°）">
       <span class="ax">Y</span><input type="number" step="1" data-axis="y" title="度；绕 Y 轴旋转">
       <span class="ax">Z</span><input type="number" step="1" data-axis="z" title="度；绕 Z 轴旋转">
     </div>
     <div class="sect">整件<b id="wholeTag">跟随材质</b></div>
-    <div id="wholeParams"></div>
-    <div class="sect">材质槽<b id="slotHead">${activeSlot >= 0 ? headName(activeSlot) : '未选槽位'}</b></div>
+    <div id="wholeParams"></div>`;
+
+  cardEl.innerHTML = `
+    <div class="hd">
+      <div class="meta"><span class="nm">${labels.get(it.id) ?? it.id}</span><span class="id">${it.id}</span></div>${actHtml}
+    </div>
+    <div class="sub">${isGlb ? '外部 GLB' : '程序化几何'} · ${slotCount} 个材质槽${
+      shell ? ' · 固定壳体' : ''
+    }</div>
+    <dl>
+      <dt>尺寸</dt><dd data-size>${size.map((v) => v.toFixed(2)).join(' × ')} m</dd>
+      <dt>位置</dt><dd data-pos>${fmtPos(proxy.matrix.toArray())}</dd>
+      <dt>三角</dt><dd>${tris.toLocaleString('en-US')}</dd>
+    </dl>
+    ${transformHtml}
+    <div class="sect">动画片段<b id="animTag">${animClips} 段</b></div>
+    <div id="animList"></div>
+    <div class="sect">材质槽<b id="slotHead">${
+      isDoorAsset ? `${slotCount} 个槽` : (activeSlot >= 0 ? headName(activeSlot) : '未选槽位')
+    }</b></div>
     ${slotsHtml}
     <div class="params" id="slotParams"></div>
-    <div class="foot"><b>${it.fixed ? '固定' : '可拖动'}</b><span>${
-      it.fixed ? '壳体不参与选中' : '按住拖动 · 点空白取消'
+    <div class="foot"><b>${shell ? '固定壳体' : '可拖动'}</b><span>${
+      shell ? '不能拖动 · 只能改材质与动画' : '已选中才能拖 · 点空白取消'
     }</span></div>`;
 
   cardEl.classList.remove('hide');
+  cardEl.querySelector('#objCopy')?.addEventListener('click', () => copySelected());
+  cardEl.querySelector('#objDelete')?.addEventListener('click', () => deleteSelected());
   posEl = cardEl.querySelector('[data-pos]');
-  wireScale(it, proxy);
-  wirePosition(it, proxy);
-  wireRotation(it, proxy);
-  renderWholeParams(it, asset);
-  setWholeTag(it);
-  if (activeSlot >= 0) renderSlotParams(it, asset, activeSlot);
-  else {
+  if (!shell) {
+    wireScale(it, proxy);
+    wirePosition(it, proxy);
+    wireRotation(it, proxy);
+    renderWholeParams(it, asset);
+    setWholeTag(it);
+  }
+  renderAnimations(it, asset);
+  if (isDoorAsset) {
+    wireDoorSlots(it);
+  } else if (activeSlot >= 0) {
+    renderSlotParams(it, asset, activeSlot);
+  } else {
     const host = cardEl.querySelector('#slotParams');
     if (host) host.innerHTML = '<div class="empty">点上面某一行的槽位，编辑它的材质。</div>';
   }
@@ -1834,6 +2495,11 @@ function renderCard() {
   selRoot.matrix.copy(proxy.matrix).multiply(selLocal);
   selRoot.matrixWorldNeedsUpdate = true;
   selRoot.visible = true;
+  /* 深度代理用真实几何 + 原样矩阵（不外扩），自遮挡才准 */
+  selDepth.geometry = asset.geometry;
+  selDepthRoot.matrix.copy(proxy.matrix);
+  selDepthRoot.matrixWorldNeedsUpdate = true;
+  selDepthRoot.visible = true;
   updateSlotBox();
 }
 
@@ -1843,6 +2509,7 @@ const setSelected = (id) => {
   posEl = null;
   if (id == null) {
     selRoot.visible = false;
+    selDepthRoot.visible = false;
     slotRoot.visible = false;
     cardEl.classList.add('hide');
     return;
@@ -1850,6 +2517,135 @@ const setSelected = (id) => {
   activeSlot = -1;
   renderCard();
 };
+
+/* ── 删除 / 复制物件 ───────────────────────────────────────────────────
+ * 两者都改的是"场景 JSON 这份真相"，然后照例整场重装配：setScene 是所有权
+ * 移交，旧几何/贴图不能复用，所以没有"往库里插一件/删一件"的增量接口。
+ * 动 spec 之前先 syncSpec()：拖动、材质、覆盖这些还没落盘的编辑要一起带到
+ * 拷贝里，原件的编辑也不能因为删掉另一件而丢。
+ */
+let sceneMutating = false;
+
+/** 相机正前方与地面（场景 z=0 = 库 y=0）的交点，返回场景 Z-up 的 [x,y,0] */
+function cameraGroundPoint() {
+  camera.updateMatrixWorld();
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  let hit = null;
+  if (dir.y < -1e-4) {
+    const t = -camera.position.y / dir.y;
+    if (t > 0 && t < 1e4) hit = camera.position.clone().addScaledVector(dir, t);
+  }
+  /* 相机几乎平视 / 朝上时射线打不到地面：退到相机目标点的地面投影 */
+  if (!hit) hit = new THREE.Vector3(controls.target.x, 0, controls.target.z);
+  const s = toSceneArray(hit.toArray());
+  return [s[0], s[1], 0];
+}
+
+/** 把物件的最低点贴到地面：GraphicBounds 的 8 个角过一遍完整矩阵（含旋转/缩放） */
+function restOnGround(item) {
+  const b = assets[item.asset]?.bounds;
+  if (!b) return;
+  const m = new THREE.Matrix4().fromArray(matrixOf(item));
+  const v = new THREE.Vector3();
+  let minY = Infinity;
+  for (const x of [b[0][0], b[1][0]]) {
+    for (const y of [b[0][1], b[1][1]]) {
+      for (const z of [b[0][2], b[1][2]]) {
+        minY = Math.min(minY, v.set(x, y, z).applyMatrix4(m).y);
+      }
+    }
+  }
+  if (Number.isFinite(minY)) item.pos[2] = round4(item.pos[2] - minY);
+}
+
+/** 删掉当前选中的物件（固定壳体不可选，也在这里挡一道） */
+function deleteSelected() {
+  if (sceneMutating || selectedId == null) return;
+  const id = selectedId;
+  const it = itemsById.get(id);
+  if (!it || it.fixed) return;
+
+  const label = labels.get(id) ?? id;
+  syncSpec();
+  const idx = spec.items.findIndex((p) => p.id === id);
+  if (idx < 0) return;
+  const removed = spec.items.splice(idx, 1)[0];
+  const prevMaterials = spec.materials;
+  /* 具名槽材质 `<item>-s<n>` 只属于这一件；别的具名材质和资产定义都留着 */
+  spec.materials = Object.fromEntries(Object.entries(spec.materials ?? {})
+    .filter(([k]) => !k.startsWith(`${id}-s`)));
+  slotEdits.clear();
+  wholeInfo.delete(id);
+  wholeEdited.delete(id);
+  rotEdit.delete(id);
+  scaleBase.delete(id);
+  posBase.delete(id);
+  rotBase.delete(id);
+  hullCache.delete(id);
+  for (const k of [...slotBoundsCache.keys()]) {
+    if (k.startsWith(`${id}:`)) slotBoundsCache.delete(k);
+  }
+
+  sceneMutating = true;
+  setSelected(null);
+  reloadScene().then(() => {
+    edStatus(`已删除 ${label}（保存场景后落盘）`, 'ok');
+  }).catch((e) => {
+    spec.items.splice(Math.min(idx, spec.items.length), 0, removed);
+    spec.materials = prevMaterials;
+    edStatus(`删除失败：${e.message}`, 'err');
+  }).finally(() => { sceneMutating = false; });
+}
+
+/**
+ * 复制当前选中物件：直接落在相机正前方地面，不需要粘贴。
+ * 变换（含还没保存的拖动/缩放/旋转）、槽位材质、整件覆盖都从 syncSpec 之后的
+ * spec 条目深拷贝；具名槽材质改成新 id 名下的一份，避免原件后续编辑串到拷贝。
+ */
+function copySelected() {
+  if (sceneMutating || selectedId == null) return;
+  const oldId = selectedId;
+  const it = itemsById.get(oldId);
+  if (!it || it.fixed) return;
+
+  syncSpec();
+  const src = spec.items.find((p) => p.id === oldId);
+  if (!src) return;
+  const newId = uniqueId(`${oldId}-copy`, new Set(spec.items.map((p) => p.id)));
+  const copy = deepClone(src);
+  copy.id = newId;
+  copy.label = `${labels.get(oldId) ?? oldId} 副本`;
+
+  const prefix = `${oldId}-s`;
+  const addedMats = [];
+  copy.materials = (copy.materials ?? []).map((m) => {
+    if (typeof m !== 'string' || !m.startsWith(prefix)) return m;
+    const next = `${newId}-s${m.slice(prefix.length)}`;
+    if (spec.materials?.[m]) {
+      spec.materials[next] = deepClone(spec.materials[m]);
+      addedMats.push(next);
+    }
+    return next;
+  });
+
+  const at = cameraGroundPoint();
+  copy.pos = [at[0], at[1], 0];
+  restOnGround(copy);
+  spec.items.push(copy);
+
+  sceneMutating = true;
+  setSelected(null);
+  reloadScene().then(() => {
+    setSelected(newId);
+    updateSelectionUi();
+    edStatus(`已复制为 ${newId} · 落在相机正前方地面`, 'ok');
+  }).catch((e) => {
+    spec.items.pop();
+    for (const k of addedMats) delete spec.materials[k];
+    edStatus(`复制失败：${e.message}`, 'err');
+  }).finally(() => { sceneMutating = false; });
+}
 
 /** 世界尺寸：局部包围盒 × 矩阵各轴缩放 */
 const worldSize = (matrixArr, b) => {
@@ -1909,6 +2705,9 @@ function updateSelectionUi() {
   /* 三维角标跟着物件矩阵走（拖动时每帧写一次，不重建场景） */
   selRoot.matrix.copy(proxy.matrix).multiply(selLocal);
   selRoot.matrixWorldNeedsUpdate = true;
+  /* 深度代理跟着走同一份矩阵，否则拖完物件后自遮挡会错位 */
+  selDepthRoot.matrix.copy(proxy.matrix);
+  selDepthRoot.matrixWorldNeedsUpdate = true;
   if (slotRoot.visible) {
     slotRoot.matrix.copy(proxy.matrix).multiply(slotLocal);
     slotRoot.matrixWorldNeedsUpdate = true;
@@ -1942,14 +2741,19 @@ function updateSelectionUi() {
   if (posEl) posEl.textContent = fmtPos(proxy.matrix.toArray());
 }
 
-/* ── 物件拖动：先点选，再按住已选中的物件拖 ─────────────────────
-   交互属于调用者：库不做 pick，也不保存选中态。
-   第一次点击只把 id 设为选中；第二次在同一个物件上按下才进入拖动。
-   点空白处取消选中。 */
+/* ── 选中 / 拖动 / 转视角 ─────────────────────────────────────────────
+   交互属于调用者：库不做 pick，也不保存选中态。规则只有一条：
+
+     按下时物件**已经选中** → 越过阈值才拖动物体（按住不放时相机不转）；
+     按下时物件**没选中**   → 越过阈值就是转视角（交给 OrbitControls），
+                              松手没越过阈值才算点击 → 这时才选中。
+
+   所以"按下"永远不改选中，也不会因为按住一个没选中的家具就顺手把它拖走。
+   点空白处取消选中，仍是转视角。 */
 const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
 let drag = null;
-let pointerMode = null;      // 'select' | 'drag'
+let pointerMode = null;      // 'camera' | 'drag'
 let press = null;            // 按下后的"预备"状态：还没超过阈值，不知是拖还是点
 const DRAG_THRESHOLD = 3;    // 位移超过 3px 才算拖动；松手没超过 = 单击（选中）
 
@@ -1969,22 +2773,37 @@ canvas.addEventListener('pointerdown', (e) => {
     return;
   }
 
-  /* 按下只做"预备"：不选中（否则想拖动的第一下就弹卡片）、不进拖动。
-     是拖还是点，等 move 超阈值 / 松手时再定。 */
   const proxy = hit.object;
+  /* 固定壳体：能点选（改材质 / 开关门），但**不能拖** ——
+     按下时和"没选中"一样交给 OrbitControls，拖动就是转视角。 */
+  const fixed = itemsById.get(proxy.name)?.fixed === true;
+  /* 按下只做"预备"，两条路都等阈值判定，绝不在按下时选中 */
+  if (proxy.name !== selectedId || fixed) {
+    /* 没选中：让 OrbitControls 照常接管这次按下 —— 一动就是转视角。
+       我们不能关 controls，也不能吞掉 pointerdown。 */
+    press = { id: proxy.name, mode: 'camera', x: e.clientX, y: e.clientY, moved: false };
+    return;
+  }
+
+  /* 已选中：准备拖动物体。先算好水平拖动平面，再挡掉 OrbitControls 的按下，
+     否则同一次手势会既拖物体又转相机。 */
   const startMatrix = proxy.matrix.clone();
   const y = new THREE.Vector3().setFromMatrixPosition(startMatrix).y;
   const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -y);
   const startPoint = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(plane, startPoint)) return;
-  press = { id: proxy.name, proxy, startMatrix, startPoint, plane, x: e.clientX, y: e.clientY, moved: false };
-  controls.enabled = false;               // 物件上的按下不转相机（松手恢复）
+  press = {
+    id: proxy.name, mode: 'object', proxy, startMatrix, startPoint, plane,
+    x: e.clientX, y: e.clientY, moved: false,
+  };
+  controls.enabled = false;               // 拖动物体时相机不转（松手恢复）
   canvas.setPointerCapture(e.pointerId);
+  e.stopPropagation();                    // capture 阶段挡住 canvas 上的 OrbitControls
 }, true);
 
 canvas.addEventListener('pointermove', (e) => {
   if (!press) {
-    /* 悬停反馈：能拖的显示抓手，已选中的显示"可抓"，其余指针 */
+    /* 悬停反馈：能拖的显示抓手，已选中的显示"可抓"，其余指针（壳体不可拖，只给 pointer） */
     setRay(e);
     const hit = raycaster.intersectObjects(pickables, false)[0];
     canvas.style.cursor = !hit ? 'default' : (hit.object.name === selectedId ? 'grab' : 'pointer');
@@ -1994,11 +2813,17 @@ canvas.addEventListener('pointermove', (e) => {
     const dx = e.clientX - press.x, dy = e.clientY - press.y;
     if (dx * dx + dy * dy < DRAG_THRESHOLD * DRAG_THRESHOLD) return;   // 3px 内仍算"还没动"
     press.moved = true;
-    drag = press;                          // 真拖动：不改选中、不弹卡片
+    if (press.mode === 'camera') {
+      /* 没选中的物件（以及所有固定壳体）：这点位移归 OrbitControls，既不动物体也不改选中 */
+      pointerMode = 'camera';
+      return;
+    }
+    drag = press;                          // 已选中的物件才真拖动
     pointerMode = 'drag';
     canvas.style.cursor = 'grabbing';
     renderer.beginInteractive();
   }
+  if (press.mode !== 'object') return;     // 转视角后续帧全交给 OrbitControls
   setRay(e);
   const hit = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(drag.plane, hit)) return;
@@ -2016,11 +2841,18 @@ canvas.addEventListener('pointermove', (e) => {
 const endPointer = (e) => {
   if (!press && !drag) return;
   if (drag) renderer.endInteractive();
-  /* 松手没超过阈值 = 单击：这时候才选中（想拖动的第一下不会弹卡片） */
-  if (press && !press.moved && selectedId !== press.id) setSelected(press.id);
-  controls.enabled = true;
+  /* 没选中的物件：只有"松手时还没越过阈值"才算点击，这一刻才选中；
+     已经越过阈值的那次手势是转视角，不改选中。pointercancel 也不当点击。 */
+  if (press && press.mode === 'camera' && !press.moved && e?.type !== 'pointercancel'
+      && selectedId !== press.id) {
+    setSelected(press.id);
+  }
+  if (press?.mode === 'object') {    controls.enabled = true;                 // 只有拖物体这条路关过相机
+    if (e?.pointerId != null && canvas.hasPointerCapture(e.pointerId)) {
+      canvas.releasePointerCapture(e.pointerId);
+    }
+  }
   canvas.style.cursor = 'default';
-  if (e?.pointerId != null && canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
   press = null;
   drag = null;
   pointerMode = null;
@@ -2049,9 +2881,15 @@ const ftPush = (gap) => {
   ftCount = Math.min(ftCount + 1, FT_N);
 };
 const ftReset = () => { ftAt = 0; ftCount = 0; };
-/* FPS（M4-4）：库没有 raf，FPS 只能在调用者这一侧量 —— 这里就是。
-   预算自适应：以 p50 为基准 ×1.5 算"掉帧"，120/144Hz 的屏幕不吃亏。 */
-const ftBudget = () => Math.max(8, ftPct(0.5) * 1.5);
+/**
+ * "掉帧"的门槛：**1.5 个刷新间隔**。
+ *
+ * 刷新间隔取窗口里**最快那 5%** 的帧（p05），并夹在 6.9~16.7ms 之间 ——
+ * 也就是"假设最慢 60Hz、最快 144Hz"。用 p05 而不是 p50，是因为 p50 会被慢帧拖高：
+ * 一台稳定跑 44fps 的机器 p50=22.7，按 p50×1.5 算门槛变成 34ms，于是一帧都不算掉，
+ * 而实际每一帧都错过了 vsync —— 这正是"fps 44 但掉帧 0"的由来。
+ */
+const ftBudget = () => Math.min(16.7, Math.max(6.9, ftPct(0.05))) * 1.5;
 const ftAvg = () => {
   if (!ftCount) return 0;
   let sum = 0;
@@ -2063,8 +2901,9 @@ const ftInstant = () => {
   return last > 0 ? 1000 / last : 0;
 };
 const ftDrops = () => {
+  const budget = ftBudget();
   let n = 0;
-  for (let i = 0; i < ftCount; i++) if (ftMs[i] > ftBudget()) n++;
+  for (let i = 0; i < ftCount; i++) if (ftMs[i] > budget) n++;
   return n;
 };
 
@@ -2074,18 +2913,35 @@ const loop = () => {
   const now = performance.now();
   ftPush(now - ftPrev);
   ftPrev = now;
+  adaptDpr(now);
   controls.update();
-  renderer.render(clock.getDelta());
+  const dt = clock.getDelta();
+  tickDoor();
+  /* 动画件的整件矩阵来自代理（拖动/面板改的），每帧同步给节点树根；
+     节点动画由库的 render(dt) 内部 mixer 推进，这里不再自己算时间。 */
+  for (const root of renderer.actors.children) {
+    if (!root.name.startsWith('actor:')) continue;
+    const proxy = proxies.get(root.name.slice(6));
+    if (!proxy) continue;
+    root.matrix.copy(proxy.matrix);
+    root.matrixWorldNeedsUpdate = true;
+  }
+  renderer.render(dt);
   updateSelectionUi();
   if (++frames % 20 === 0) {
     const s = renderer.stats;
-    hudBase = `客厅 + 书房 · 物件 ${s.items} → mesh ${s.meshes}（实例组 ${s.groups}，${s.instances} 件）· 材质 ${s.materials} · draw ${s.drawCalls}\n`
-      + `三角 ${s.triangles} · 重建 ${s.rebuilds} · 告警 ${warnings.length}\n`
+    /* 缓冲尺寸 = CSS × 像素比：它才是 GPU 真正的填充量，"掉帧"的大头都在这 */
+    const bw = canvas.width, bh = canvas.height;
+    hudBase = `客厅 + 书房 · 物件 ${s.items} → mesh ${s.meshes}（实例组 ${s.groups}，${s.instances} 件）· 材质 ${s.materials} · draw ${s.drawCalls}`
+      + ` · 动画 ${s.animations.active}/${s.animations.items}\n`
+      + `缓冲 ${bw}×${bh} · 像素比 ${(bw / Math.max(1, canvas.clientWidth)).toFixed(2)}`
+      + `（${DPR.auto ? '自适应' : '手动'}）· 三角 ${s.triangles} · 重建 ${s.rebuilds} · 告警 ${warnings.length}\n`
       + `帧 p50 ${ftPct(0.5).toFixed(1)}ms · p95 ${ftPct(0.95).toFixed(1)}ms`
       + `（库内 ${s.frame.samples ? `${s.frame.p95.toFixed(2)}ms / ${s.frame.samples} 帧` : '统计已关'}）\n`
-      + `fps ${ftInstant().toFixed(0)} · 均 ${ftAvg().toFixed(1)} · 掉帧 ${ftDrops()}/${ftCount}\n`
+      + `fps ${ftInstant().toFixed(0)} · 均 ${ftAvg().toFixed(1)}`
+      + ` · 掉帧 ${ftDrops()}/${ftCount}（>${ftBudget().toFixed(1)}ms）\n`
       + `选中 ${selectedId ? (labels.get(selectedId) ?? selectedId) : '无'} · ${
-        drag ? '拖动中' : '单击选中 · 按住直接拖动'}`;
+        drag ? '拖动中' : '单击选中 · 已选中才能拖'}`;
     renderHud();
   }
   requestAnimationFrame(loop);
@@ -2096,6 +2952,7 @@ const loop = () => {
 onSceneReloaded = () => {
   setSelected(null);
   selRoot.visible = false;
+  selDepthRoot.visible = false;
   slotRoot.visible = false;
   cardEl.classList.add('hide');
   slotEdits.clear();
@@ -2107,10 +2964,162 @@ onSceneReloaded = () => {
      硬编码默认值（旋转 [0,170,0] 会被洗成 [0,0,0]） */
   selGeoKey = '';
   for (const p of spec.items) {
-    if (p.overrides) wholeEdited.set(p.id, new Set(Object.keys(p.overrides)));
+    if (!p.overrides) continue;
+    wholeEdited.set(p.id, new Set(Object.keys(p.overrides)));
+    /* 覆盖值也要回显到面板：wholeInfo 第一次取时才按材质算初值，
+       不先把 spec 里的覆盖填进去，重载后滑杆会显示材质原值而不是当前值
+       （库已经按覆盖渲染了，只有面板在骗人）。base 保留材质原值供「还原」用。 */
+    Object.assign(wholeInfoOf(p, assets[p.asset]), p.overrides);
   }
   syncLineResolution();
+  /* setScene 会把灯与环境重置成 IR 里的值 —— 时间滑杆选的那一刻要重新落一遍，
+     否则导入一件家具之后画面会"跳回白天"（窗光板的材质也换了新的，同样要补） */
+  mood?.apply();
 };
+
+/* ── 复制相机视角 ────────────────────────────────────────────────────
+   "我看到什么"要能原样复现：机位、视口、后期/画质参数、选中态、门的开合、
+   正在播的动画，一起塞进一段 JSON。贴给协作方后 `__dbg.setView(json)` 就能
+   还原同一张图 —— 只报一个"我在沙发前"，两边看到的构图基本对不上。 */
+const VIEW_BTN_TEXT = '复制相机视角';
+const r3 = (v) => Math.round(v * 1000) / 1000;
+
+/** 管线 / 画质参数的**当前值**：describe() 里的 def 就是活值 */
+function renderParamsNow() {
+  const pipeline = {};
+  const quality = {};
+  for (const p of renderer.describe().params) {
+    /* 对焦距离跟机位绑定（controls change 时重算），不参与复制 */
+    if (p.key === 'pipeline.dofFocus') continue;
+    if (p.key.startsWith('pipeline.')) pipeline[p.key.slice(9)] = p.def;
+    else if (p.key.startsWith('quality.')) quality[p.key.slice(8)] = p.def;
+  }
+  return { pipeline, quality };
+}
+
+function currentView() {
+  const { pipeline, quality } = renderParamsNow();
+  return {
+    page: 'showroom',
+    size: [canvas.clientWidth, canvas.clientHeight],
+    dpr: r3(window.devicePixelRatio || 1),
+    cam: {
+      pos: camera.position.toArray().map(r3),
+      target: controls.target.toArray().map(r3),
+      fov: camera.fov,
+      near: camera.near,
+      far: camera.far,
+    },
+    pipeline,
+    quality,
+    /* 环境时间是画面的一部分：同一个机位、不同时刻，出来是两张完全不同的图 */
+    mood: { hour: r3(mood?.hour ?? 0) },
+    scene: {
+      items: spec.items.length,
+      selected: selectedId,
+      door: r3(door.angle),
+      anim: renderer.animations
+        .flatMap((a) => a.clips.filter((c) => c.on).map((c) => ({ id: a.id, clip: c.clip }))),
+      dirty: JSON.stringify(spec) !== specAtLoad,
+    },
+  };
+}
+
+/** 人读的一行摘要（JSON 那一行才是给工具用的） */
+const viewLine = (v) => `showroom ${v.size[0]}×${v.size[1]} dpr${v.dpr} · `
+  + `cam[${v.cam.pos.join(', ')}] → target[${v.cam.target.join(', ')}] · fov ${v.cam.fov}`
+  + (v.mood ? ` · ${moodAt(v.mood.hour).phase}` : '')
+  + (v.scene.dirty ? ' · ⚠ 场景有未保存改动' : '');
+
+function applyView(v) {
+  if (!v || !v.cam) return false;
+  camera.position.set(...v.cam.pos);
+  controls.target.set(...v.cam.target);
+  if (v.cam.fov) camera.fov = v.cam.fov;
+  if (v.cam.near) camera.near = v.cam.near;
+  if (v.cam.far) camera.far = v.cam.far;
+  camera.updateProjectionMatrix();
+  controls.update();
+  if (v.pipeline) renderer.setPipeline(v.pipeline);
+  /* 复原画质时里面可能带着当时的像素比 —— 那是"手工设定"，从此不再自动改 */
+  if (v.quality?.dprCap !== undefined) DPR.auto = false;
+  if (v.quality) renderer.setQuality(v.quality);
+  /* 时刻要在机位之后、选中之前落：它只写灯与环境，和相机无关，但先摆好画面再截图 */
+  if (v.mood && typeof v.mood.hour === 'number') mood?.setHour(v.mood.hour);
+  /* 对焦距离与页面里的 controls 监听保持一致 */
+  renderer.setPipeline({ dofFocus: Math.max(0.5, camera.position.distanceTo(controls.target)) });
+  if (v.scene) {
+    if (typeof v.scene.door === 'number') {
+      /* 门的角度由 clip 驱动：先停掉两条，再把 hinge 直接摆到目标角度 */
+      renderer.setAnimations([{ id: 'door', on: false }]);
+      const half = (v.scene.door * Math.PI) / 360;
+      if (door.hinge) door.hinge.quaternion.set(0, Math.sin(half), 0, Math.cos(half));
+      door.angle = v.scene.door;
+    }
+    setSelected(v.scene.selected ?? null);
+    updateSelectionUi();
+  }
+  return true;
+}
+
+let copyViewTimer = 0;
+document.getElementById('copyView')?.addEventListener('click', async () => {
+  const btn = document.getElementById('copyView');
+  const v = currentView();
+  const text = `${viewLine(v)}\n${JSON.stringify(v)}`;
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    ok = true;
+  } catch {
+    /* 非安全上下文 / 没有权限：退回 execCommand */
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove();
+  }
+  btn.textContent = ok ? '已复制 ✓' : '复制失败';
+  btn.classList.toggle('ok', ok);
+  btn.classList.toggle('err', !ok);
+  clearTimeout(copyViewTimer);
+  copyViewTimer = setTimeout(() => {
+    btn.textContent = VIEW_BTN_TEXT;
+    btn.classList.remove('ok', 'err');
+  }, 1400);
+});
+
+/* ── 环境时间（set the mood）────────────────────────────────────────────
+ *
+ * 一根滑轨把 0~24 点拖一遍：太阳/月亮的位置、颜色、强度，加上环境底子（IBL、曝光、
+ * 半球光）、窗光板和室内灯，全都由同一个时间值推出来（曲线在 pages/mood.js 里）。
+ *
+ * 这边只负责"哪盏灯是哪盏"：灯槽在场景文件里定死，类型在这里认 ——
+ * sun 是主光、hemi 是天光补、其余能调强度的（point/spot/area）当天黑自动亮的室内灯，
+ * 基准强度取场景文件里的值，天黑时乘 0~1 的系数，白天回到 0（关着的灯槽还在，不重编译）。
+ */
+{
+  const slots = spec.lights.slots;
+  const sun = slots.findIndex((s) => s.type === 'sun');
+  const hemi = slots.findIndex((s) => s.type === 'hemi');
+  if (sun >= 0) {
+    mood = createMood({
+      renderer,
+      slots: {
+        sun,
+        hemi,
+        lamps: slots.flatMap((s, slot) => (
+          slot === sun || s.type === 'hemi' ? [] : [{ slot, base: s.intensity ?? 0 }]
+        )),
+      },
+      /* 窗光板是"假天空"：夜里要跟着变深蓝，否则太阳落山了窗还白得晃眼 */
+      glow: { id: 'window-glow', slot: 0 },
+      hour: 16.2,
+    });
+  }
+}
 
 await reloadScene();
 requestAnimationFrame(loop);
@@ -2127,6 +3136,15 @@ window.__dbg = {
   get spec() { return spec; },
   saveScene: () => saveScene(),
   syncSpec: () => syncSpec(),
+  /* 环境时间：hour() 读当前时刻，set() 摆到某个时刻，snapshot() 是这一刻的全部输出
+     （主光方向/颜色/强度、环境强度、曝光、窗光、室内灯系数），检查脚本与出图都用它 */
+  mood: {
+    hour: () => mood?.hour ?? null,
+    set: (h) => mood?.setHour(h),
+    label: () => mood?.label() ?? null,
+    snapshot: () => mood?.snapshot ?? null,
+    warnings: () => mood?.warnings ?? [],
+  },
   reload: () => reloadScene(),
   editorApi: () => editorApi,
   stats: () => renderer.stats,
@@ -2136,6 +3154,25 @@ window.__dbg = {
   selMat,
   slotMat,
   renderer,
+  get actors() { return renderer.actors; },
+  animationMeta: (id) => {
+    const it = itemsById.get(id);
+    return (it && renderer.describe().animations[it.asset]) ?? [];
+  },
+  animState: (id) => {
+    const s = renderer.animations.find((a) => a.id === id);
+    return s ? { speed: s.speed, time: s.time, clips: Object.fromEntries(
+      s.clips.map((c) => [c.clip, { on: c.on, loop: c.loop, playing: c.playing }]),
+    ) } : null;
+  },
+  /** 动画回归用：actor 里每个节点的局部矩阵快照，播放后应发生变化 */
+  actorMatrices: (id) => {
+    const root = renderer.actors.children.find((c) => c.name === `actor:${id}`);
+    if (!root) return null;
+    const out = [];
+    root.traverse((o) => { if (o !== root) out.push(o.matrix.elements.slice()); });
+    return out;
+  },
   select: (id) => { setSelected(id); updateSelectionUi(); },
   /* 拖动回归用：拾取代理的 matrix 与 matrixWorld 是否同步。
      只写 matrix 不调 updateMatrixWorld 的话，射线会一直打在拖动前的位置。 */
@@ -2151,6 +3188,8 @@ window.__dbg = {
     const c = new THREE.Vector3().setFromMatrixPosition(m);
     return [c.x, c.y, c.z];
   },
+  /** 变换回归用：拾取代理的局部矩阵（库口径、列主序） */
+  proxyMatrix: (id) => proxies.get(id)?.matrix.elements.slice() ?? null,
   hitAt: (x, y) => {
     const r = canvas.getBoundingClientRect();
     ndc.set(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
@@ -2158,6 +3197,11 @@ window.__dbg = {
     const h = raycaster.intersectObjects(pickables, false)[0];
     return h ? h.object.name : null;
   },
+  /* 隔断门：当前角度 / 门板中心（场景坐标）。开合本身走动画通道，见 animPlay */
+  door: () => ({ angle: door.angle }),
+  /* 复制相机视角：view() 是按钮复制的那个对象，setView() 用它把画面摆回去 */
+  view: () => currentView(),
+  setView: (v) => applyView(v),
   slotFrame: () => ({
     visible: slotRoot.visible,
     slot: activeSlot,
@@ -2185,12 +3229,22 @@ window.__dbg = {
   }),
   describe: () => renderer.describe(),
   quality: () => renderer.quality,
-  setQuality: (p) => renderer.setQuality(p),
+  /* 走这里 = 手工设定（检查脚本要钉死像素比，不能让自适应在中途改分辨率） */
+  setQuality: (p) => { DPR.auto = false; return renderer.setQuality(p); },
   frameTimes: () => {
     const n = ftCount;
     const arr = Array.from(ftMs.subarray(0, n)).sort((a, b) => a - b);
     const at = (q) => (n ? arr[Math.min(n - 1, Math.round(q * (n - 1)))] : 0);
     return { samples: n, p50: at(0.5), p95: at(0.95), max: n ? arr[n - 1] : 0, lib: renderer.stats.frame };
   },
+  /* HUD 那行"掉帧"的口径与自适应状态，检查脚本按它断言（UI 里看到的数就是这里出来的） */
+  perf: () => ({
+    budget: ftBudget(),
+    drops: ftDrops(),
+    samples: ftCount,
+    dpr: DPR.value,
+    auto: DPR.auto,
+    buffer: renderer.stats.buffer,
+  }),
   resetFrameTimes: () => ftReset(),
 };

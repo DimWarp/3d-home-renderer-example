@@ -55,8 +55,8 @@ try {
     const d = window.__dbg;
     d.controls.enableDamping = false;
     d.controls.enabled = false;
-    d.camera.position.set(-1.0, 1.4, 0.3);
-    d.controls.target.set(-3.2, 0.6, -1.5);
+    d.camera.position.set(-0.1, 1.4, 0.4);
+    d.controls.target.set(-2.3, 0.6, -1.4);
     d.controls.update();
     d.camera.updateMatrixWorld(true);
     d.camera.matrixWorldInverse.copy(d.camera.matrixWorld).invert();
@@ -223,11 +223,21 @@ try {
   assert.ok(bySelect.params > 0, '选中槽后参数区没有展开');
 
   /* ── 取消选中：卡片收起 ──
-     空白点不能写死右下角：卡片多了平移/旋转控件后可能盖住那里。 */
+     空白点不能写死右下角：卡片多了平移/旋转控件后可能盖住那里。
+     壳体（墙/地板）现在也能拾取，注意先把机位拉远到能看见背景。 */
+  await page.evaluate(() => {
+    const d = window.__dbg;
+    d.camera.position.set(5.4, 5, 9.6);
+    d.controls.target.set(-1, 0.85, 0.3);
+    d.controls.update();
+    d.camera.updateMatrixWorld(true);
+  });
+  await sleep(150);
   const blank = await page.evaluate(() => {
     const d = window.__dbg;
-    for (let y = 40; y < 680; y += 20) {
-      for (let x = 300; x < 930; x += 20) {
+    for (let y = 20; y < 700; y += 12) {
+      for (let x = 280; x < 1270; x += 12) {
+        if (document.elementFromPoint(x, y) !== document.getElementById('view')) continue;
         if (d.hitAt(x, y) === null) return { x, y };
       }
     }

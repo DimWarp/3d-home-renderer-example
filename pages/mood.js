@@ -1,0 +1,266 @@
+/**
+ * 环境时间（Set the Mood）：一根拖到底的滑轨，把画面从深夜拖到正午再拖回深夜。
+ *
+ * 这块**不是库的一部分**——库只认"灯槽里第几盏灯是什么颜色/强度/方向"和
+ * "环境强度/曝光是多少"，"几点钟该是什么样"是家装业务的语义，归调用者。
+ * 所以这里把整件事收成一个模块：一条时间曲线（太阳/月亮把位置、颜色、强度一起带过去）
+ * + 一根 UI 滑轨，中间不经过任何中间状态。
+ *
+ * 三件事必须同时动，否则会出现"太阳落山了，屋里还是白天"的假夜景：
+ *   1. 主光（太阳白天 / 月亮夜里）→ `renderer.setLights({ slot: sun })`
+ *   2. 环境底子（IBL 强度、曝光、半球光）→ `renderer.setEnv` + `setLights({ slot: hemi })`
+ *   3. 窗光（假装是天空的那块自发光板）与室内灯 → `patch({ materialParams })` / `setLights`
+ *
+ * 曲线为什么按**太阳高度角**算，而不是按小时查表：
+ * 高度角是"天亮没亮"的唯一原因。查表意味着太阳落山后环境还亮着、黄昏只有十分钟宽；
+ * 用高度角推导，色温、强度、环境光、室内灯全都自动跟着同一个数走，改一处全对。
+ */
+
+import * as THREE from 'three';
+
+/* ── 曲线工具 ─────────────────────────────────────────── */
+
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+/** 三次平滑（Hermite）。a > b 时区间反向，同样成立 —— 反向淡出不用另写一个函数 */
+const smooth = (a, b, x) => {
+  const t = clamp01((x - a) / (b - a || 1e-6));
+  return t * t * (3 - 2 * t);
+};
+
+/* ── 天光：太阳 / 月亮的位置 ─────────────────────────────
+ *
+ * 库的 `sun.dir` 是**库口径**的 [方位角, 仰角]（度）：
+ *   dir = (cos(el)·sin(az), sin(el), cos(el)·cos(az))
+ *
+ * 这是"拆掉一面墙"的样板间：窗在 lib -z 那一侧，正面（+z）是剖切面。
+ * 太阳走 -68° → 0°（正午）→ 68°：从左前方升起、正午在观察者正后方偏上、右前方落下，
+ * 影子一天里横着扫过地面。**反过来（112°→248°，从窗外往屋里打）物理上更"对"**，
+ * 但那是单面墙体：影子被后墙挡住大半、能看见的墙面全是背光，画面平得像阴天。
+ * 样板间场景按剖切面打光，是这个视口的惯例，不是偷懒。
+ */
+const SUN = { rise: 6, peak: 58, az0: -68, az1: 68 };
+/* 月亮走一条自己的弧：黄昏从太阳落下的那一侧升起，天亮前落到另一侧。
+   高度更低（46°）、存在更久（11.2 小时）—— 夜里那点冷光要够撑住画面。 */
+const MOON = { rise: 18.8, span: 11.2, peak: 46, az0: 258, az1: 102 };
+
+const sunAt = (h) => ({
+  alt: SUN.peak * Math.sin((Math.PI * (h - SUN.rise)) / 12),
+  az: SUN.az0 + ((h - SUN.rise) / 12) * (SUN.az1 - SUN.az0),
+});
+
+const moonAt = (h) => {
+  /* 月亮 18.8 升起、次日 6:00 落下（共 11.2 小时）。用"距升起时刻的有符号距离"取，
+     跨午夜不用分情况：h=2 点 → 7.2 小时前升起；h=12 点 → 还没到（负值，clamp 到 0）。 */
+  let d = h - MOON.rise;
+  if (d < -12) d += 24;
+  if (d > 12) d -= 24;
+  const t = clamp01(d / MOON.span);
+  return { alt: MOON.peak * Math.sin(Math.PI * t), az: MOON.az0 + t * (MOON.az1 - MOON.az0) };
+};
+
+/* ── 色板（都在线性工作空间里插值：直接对 sRGB 数字做 lerp 会发灰） ── */
+const C = (hex) => new THREE.Color(hex);
+const SUN_LOW = C('#ff6a28');     // 贴地平线：橙红
+const SUN_MID = C('#ffca8e');     // 上午/下午：暖白
+const SUN_HIGH = C('#fff3e4');    // 正午：接近白，但仍留一点暖（全白会让木地板发灰）
+const MOON_LOW = C('#6b7fb8');    // 刚升起：偏蓝紫
+const MOON_HIGH = C('#a6c0f0');   // 中天：冷白
+const HEMI_NIGHT = C('#39456b');
+const HEMI_DAY = C('#a9bdd8');
+const SKY_NIGHT = C('#0a1120');   // 窗光板（夜里是深蓝，不是黑：还留一点天光）
+const SKY_DAY = C('#e9f3ff');
+const SKY_WARM = C('#ff8f42');    // 日出日落时窗光偏橙
+
+const PHASES = [
+  [4.6, '深夜'], [6.2, '黎明'], [9, '清晨'], [11, '上午'],
+  [13.2, '正午'], [16.6, '午后'], [18.6, '黄昏'], [20.4, '入夜'], [24, '深夜'],
+];
+const phaseOf = (h) => PHASES.find(([end, name]) => h < end)?.[1] ?? '深夜';
+
+const pad = (n) => String(Math.floor(n)).padStart(2, '0');
+const hhmm = (h) => {
+  const total = Math.round((((h % 24) + 24) % 24) * 60) % 1440;
+  return `${pad(total / 60)}:${pad(total % 60)}`;
+};
+/** 库的颜色参数收 `#rrggbb` 字符串：Color 对象在传之前转一次，别让库猜色彩空间 */
+const hex = (c) => `#${c.getHexString()}`;
+
+/* ── 一条时间曲线的全部输出 ─────────────────────────────
+ *
+ * 只算数、不碰 three、不碰 DOM：check 脚本能直接把 24 小时扫一遍验证单调性/连续性。
+ */
+export function moodAt(hour) {
+  const h = ((hour % 24) + 24) % 24;
+  const sun = sunAt(h);
+  const moon = moonAt(h);
+
+  /* 主光强度：太阳按高度角起，月亮按自己的高度角起，各自淡入淡出。
+     太阳这条**不能用 0→1 的平滑阶梯** —— 那样早上八点还只有一半亮、金色时段
+     （高度 5~10°）会暗得像阴天。用开方：贴近地平线时也有光，升到 20° 才满值。
+     日出的照度本来就爬得快，10 分钟一档看着会"跳"，那是真实的曲线。 */
+  const sunI = 2.85 * smooth(0, 20, sun.alt) ** 0.55;
+  const moonI = 0.62 * smooth(2, 18, moon.alt) * smooth(2, -2, sun.alt);
+  /* 谁亮算谁；两个都还没亮（日落/日出之间那十几分钟的空档）按太阳在地平线上下判断 ——
+     否则"一点光都没有"的那几分钟里，光标还亮着暖橙色，看着像太阳还在照。 */
+  const isSun = sunI > 0 && sunI >= moonI ? true : moonI > 0 ? false : sun.alt > -6;
+  const key = isSun ? sun : moon;
+
+  const sunColor = new THREE.Color();
+  if (sun.alt < 16) sunColor.copy(SUN_LOW).lerp(SUN_MID, smooth(-1, 16, sun.alt));
+  else sunColor.copy(SUN_MID).lerp(SUN_HIGH, smooth(16, 46, sun.alt));
+  const moonColor = new THREE.Color().copy(MOON_LOW).lerp(MOON_HIGH, smooth(4, 26, moon.alt));
+
+  /* 天光（IBL + 半球光）跟"太阳在不在天上"走，不跟主光走 ——
+     否则月亮一出来整间屋子就跟着亮成白天。 */
+  const dayK = smooth(-6, 14, sun.alt);
+  /* 金色时段：太阳贴着地平线的那个窄带，窗光与主光都偏橙 */
+  const warmK = smooth(-4, 8, sun.alt) * (1 - smooth(22, 40, sun.alt));
+
+  const glow = new THREE.Color()
+    .copy(SKY_NIGHT).lerp(SKY_DAY, dayK).lerp(SKY_WARM, warmK * 0.92);
+  const hemi = new THREE.Color().copy(HEMI_NIGHT).lerp(HEMI_DAY, dayK);
+
+  return {
+    hour: h,
+    phase: phaseOf(h),
+    key: isSun ? 'sun' : 'moon',
+    /* 主光：位置（方位角/仰角）、颜色、强度 */
+    dir: [round(key.az, 2), round(Math.max(isSun ? 1.2 : 4, key.alt), 2)],
+    color: (isSun ? sunColor : moonColor).clone(),
+    intensity: round(isSun ? sunI : moonI, 3),
+    /* 环境底子 */
+    env: round(0.1 + 0.92 * dayK, 3),
+    exposure: round(1 + 0.07 * (1 - dayK), 3),
+    hemi: { color: hemi, intensity: round(0.1 + 0.55 * dayK, 3) },
+    /* 窗光板：正午要亮到过曝（那是天空），日出日落必须压下去 ——
+       否则辉光会把橙色直接烧成白色，看起来还是大中午。 */
+    glow: {
+      color: glow,
+      intensity: round(0.05 + 1.0 * dayK * (1 - 0.45 * warmK) + 0.15 * warmK, 3),
+    },
+    lamp: round(1 - smooth(4, 15, sun.alt), 3),
+    sunAlt: round(sun.alt, 2),
+    moonAlt: round(moon.alt, 2),
+  };
+}
+
+const round = (v, n) => {
+  const p = 10 ** n;
+  return Math.round(v * p) / p;
+};
+
+/* ── UI + 应用 ─────────────────────────────────────────── */
+
+/**
+ * @param {object} opts
+ * @param {import('3d-home-renderer').HomeRenderer} opts.renderer
+ * @param {{sun:number, hemi:number, lamps:{slot:number, base:number}[]}} opts.slots
+ * @param {{id:string, slot?:number}} [opts.glow] 假装是天空的那块自发光板
+ * @param {number} [opts.hour] 初始时刻
+ */
+export function createMood({ renderer, slots, glow, hour = 16.2 }) {
+  const el = document.createElement('div');
+  el.id = 'mood';
+  el.innerHTML = `
+    <div class="mrow">
+      <span class="mlab">环境时间</span>
+      <span class="mtime">--:--</span>
+      <span class="mname"></span>
+      <span class="mbtns">
+        <button type="button" data-h="6.7">清晨</button>
+        <button type="button" data-h="12">正午</button>
+        <button type="button" data-h="17.7">黄昏</button>
+        <button type="button" data-h="22">深夜</button>
+      </span>
+    </div>
+    <div class="mtrack">
+      <div class="mbar"></div>
+      <div class="mknob"><i></i></div>
+      <input type="range" min="0" max="1440" step="1" aria-label="环境时间">
+    </div>`;
+  document.body.appendChild(el);
+
+  const timeEl = el.querySelector('.mtime');
+  const nameEl = el.querySelector('.mname');
+  const knobEl = el.querySelector('.mknob');
+  const rangeEl = el.querySelector('input');
+  const btns = [...el.querySelectorAll('.mbtns button')];
+
+  let current = hour;
+  /** 最近一次 apply 的完整快照，给 view()/检查脚本用 */
+  let last = null;
+  const warnings = [];
+
+  /** 把某个时刻落进渲染器。幂等：同一时刻重复调用只是重写同一批 uniform */
+  const apply = (h = current) => {
+    const s = moodAt(h);
+    last = s;
+    const slotPatches = [
+      { slot: slots.sun, dir: s.dir, color: hex(s.color), intensity: s.intensity },
+    ];
+    /* 场景里没声明半球光也能用：这条只是"天光的第二份补光"，缺了就不发 */
+    if (slots.hemi >= 0) {
+      slotPatches.push({ slot: slots.hemi, color: hex(s.hemi.color), intensity: s.hemi.intensity });
+    }
+    for (const l of slots.lamps) {
+      slotPatches.push({ slot: l.slot, intensity: round(l.base * s.lamp, 3) });
+    }
+    const w = [
+      ...renderer.setLights({ slots: slotPatches }),
+      ...renderer.setEnv({ intensity: s.env, exposure: s.exposure }),
+    ];
+    if (glow) {
+      w.push(...(renderer.patch([{
+        op: 'materialParams',
+        id: glow.id,
+        slot: glow.slot ?? 0,
+        params: {
+          /* 底色也要跟着走：夜里只压自发光的话，那块板仍会被室内灯照成灰白 */
+          color: hex(s.glow.color),
+          emissive: { color: hex(s.glow.color), intensity: s.glow.intensity },
+        },
+      }]) ?? []));
+    }
+    if (w.length) warnings.push(...w);
+    return s;
+  };
+
+  const paint = (h) => {
+    const s = moodAt(h);
+    timeEl.textContent = hhmm(h);
+    nameEl.textContent = s.phase;
+    nameEl.dataset.key = s.key;
+    knobEl.style.left = `${(h / 24) * 100}%`;
+    /* 滑块本身用当前主光的颜色发光：不看数字也知道现在是太阳还是月亮 */
+    knobEl.style.color = hex(s.color);
+    knobEl.querySelector('i').textContent = s.key === 'sun' ? '☀' : '☾';
+    for (const b of btns) {
+      b.classList.toggle('on', Math.abs(Number(b.dataset.h) - h) < 0.12);
+    }
+  };
+
+  const setHour = (h) => {
+    current = Math.min(24, Math.max(0, Number(h) || 0));
+    rangeEl.value = String(Math.round(current * 60));
+    paint(current);
+    /* 一次 setLights + 一次 setEnv + 一次 materialParams，全是写 uniform、没有重建，
+       所以同步应用即可：拖动一帧一次，代价远低于一次 draw call。 */
+    apply(current);
+  };
+
+  rangeEl.addEventListener('input', () => setHour(Number(rangeEl.value) / 60));
+  for (const b of btns) b.addEventListener('click', () => setHour(Number(b.dataset.h)));
+
+  setHour(hour);
+
+  return {
+    el,
+    get hour() { return current; },
+    get snapshot() { return last; },
+    get warnings() { return warnings; },
+    label: () => `${hhmm(current)} · ${phaseOf(current)}`,
+    setHour,
+    apply: () => apply(current),
+    destroy: () => el.remove(),
+  };
+}

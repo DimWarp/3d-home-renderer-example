@@ -24,7 +24,7 @@ import { resolveBrowser, argsFor } from './browser.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 /* 截图只留渲染结果：HUD 里是统计数字，统计一变基线就假性失败 */
-const HIDE = ['#ui', '#hint', '#hud', '#card', '#panel'];
+const HIDE = ['#ui', '#hint', '#hud', '#card', '#panel', '#mood', '#copyView'];
 
 function parseArgs(argv) {
   const out = { _: [] };
@@ -90,6 +90,10 @@ try {
 } catch (e) {
   errors.push(`ready-timeout: ${e.message}`);
 }
+
+/* 钉死像素比：页面自己的自适应（quality.dprCap）会在连续截图时降档，
+   截出来的基线就不是"全分辨率"了。legacy 页面没有这个接口，跳过。 */
+await page.evaluate(() => { window.__dbg?.setQuality?.({ dprCap: 1 }); });
 
 if (args['record-cam']) {
   const dest = path.resolve(ROOT, String(args.cam ?? '.cache/picked-camera.json'));

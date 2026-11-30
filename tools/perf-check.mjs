@@ -30,8 +30,8 @@ const measure = async (q) => {
   await page.evaluate(() => {
     const d = window.__dbg;
     d.controls.enableDamping = false;
-    d.camera.position.set(-1.0, 1.4, 0.3);
-    d.controls.target.set(-3.2, 0.6, -1.5);
+    d.camera.position.set(-0.1, 1.4, 0.4);
+    d.controls.target.set(-2.3, 0.6, -1.4);
     d.controls.update();
     /* 库内统计默认关（M4-5）：本脚本就是要读它的，先打开（分段数据用） */
     d.setStats({ enabled: true, gpu: true });
@@ -152,6 +152,49 @@ try {
     assert.ok(gpuOff.cpuAlive, 'gpu=false 不影响 CPU 分段');
     await page.close();
     console.log('[perf] ok  统计默认关 · 开关：开→积累，关→null/归零，gpu=false 只停查询');
+  }
+
+  /* ── 像素比通道（回归）：改 dprCap 必须真的让主缓冲变小 ──
+   *
+   * 这里踩过两个坑，任何一个没修，画面都会"变糊但一点没省时间"：
+   *   1. HomeRenderer 拿 canvas.width 判断要不要 resize —— 而 setPixelRatio 自己就把
+   *      canvas 改到新尺寸了，于是永远判成"不用 resize"；
+   *   2. EffectComposer 在构造时把 pixelRatio 抄了一份，setSize 用的还是旧倍数。
+   * 判据放在 `stats.buffer`（composer 主缓冲的实际像素尺寸）上，是确定性的、不看 GPU 脸色。
+   */
+  {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(URL, { waitUntil: 'load', timeout: 120000 });
+    await page.waitForFunction(() => window.__dbg?.objects?.length > 0, { timeout: 90000 });
+    await new Promise((r) => setTimeout(r, 600));
+
+    const at = (dprCap) => page.evaluate(async (cap) => {
+      const d = window.__dbg;
+      d.setQuality({ dprCap: cap });           // 手动 = 停掉页面自己的自适应
+      await new Promise((r) => setTimeout(r, 400));
+      const cv = document.querySelector('canvas');
+      return { buffer: d.stats().buffer, canvas: [cv.width, cv.height], css: [cv.clientWidth, cv.clientHeight] };
+    }, dprCap);
+
+    const full = await at(0);                  // 0 = 用设备像素比（本机 dpr 1 → 与 CSS 同尺寸）
+    assert.equal(full.buffer.width, full.canvas[0],
+      `主缓冲 ${full.buffer.width}px ≠ canvas ${full.canvas[0]}px —— dpr 没传给管线`);
+    assert.equal(full.buffer.height, full.canvas[1], '主缓冲高度和 canvas 对不上');
+
+    const half = await at(0.5);
+    assert.ok(Math.abs(half.buffer.width - Math.round(half.css[0] * 0.5)) <= 1,
+      `dprCap=0.5 时主缓冲应是 CSS 的一半，实际 ${half.buffer.width}（CSS ${half.css[0]}）`);
+    assert.ok(Math.abs(half.buffer.height - Math.round(half.css[1] * 0.5)) <= 1,
+      `dprCap=0.5 时主缓冲高度应是 CSS 的一半，实际 ${half.buffer.height}（CSS ${half.css[1]}）`);
+    assert.ok(half.buffer.width < full.buffer.width, '降 dprCap 之后主缓冲没有缩小');
+
+    const back = await at(0);
+    assert.equal(back.buffer.width, back.canvas[0], 'dprCap 调回去之后主缓冲没跟着回到全尺寸');
+    assert.deepEqual(errors, [], `像素比通道有页面错误：${errors.join(' | ')}`);
+    await page.close();
+    console.log(`[perf] ok  像素比通道：缓冲 ${half.buffer.width}×${half.buffer.height} → ${back.buffer.width}×${back.buffer.height}，与 canvas 同步`);
   }
 } finally {
   await browser.close();

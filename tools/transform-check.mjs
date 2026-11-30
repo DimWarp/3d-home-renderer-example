@@ -115,6 +115,50 @@ try {
   assert.deepEqual(row.vals, [0, 0, 170], `旋转重置应回 [0,0,170]，实际 ${JSON.stringify(row.vals)}`);
   assert.equal(row.resetDisabled, true, '旋转重置后按钮应回到禁用');
 
+  /* ── 2c. 「Z旋转90」：沿竖直轴顺时针 90°，且和「重置」同一行 ── */
+  for (const ax of ['x', 'y', 'z']) await setInput(page, `#rotRow input[data-axis="${ax}"]`, 0);
+  const sameRow = await page.evaluate(() => {
+    const midY = (sel) => {
+      const r = document.querySelector(sel).getBoundingClientRect();
+      return r.top + r.height / 2;
+    };
+    return {
+      z90: midY('#rotZ90'), rotReset: midY('#rotReset'),
+      uni: midY('#uniScale'), scaleReset: midY('#scaleReset'),
+    };
+  });
+  assert.ok(Math.abs(sameRow.z90 - sameRow.rotReset) < 2,
+    `「Z旋转90」应与旋转「重置」同一行：${sameRow.z90} vs ${sameRow.rotReset}`);
+  assert.ok(Math.abs(sameRow.uni - sameRow.scaleReset) < 4,
+    `「等比」勾选应与缩放「重置」同一行：${sameRow.uni} vs ${sameRow.scaleReset}`);
+
+  await page.evaluate(() => document.getElementById('rotZ90').click());
+  row = await readRow(page, 'rotRow');
+  assert.deepEqual(row.vals, [0, 0, -90],
+    `Z旋转90 应把 Z 从 0 变成 -90，实际 ${JSON.stringify(row.vals)}`);
+  assert.equal(row.resetDisabled, false, '转过之后旋转重置应可用');
+  /* 语义断言：俯视顺时针 90° → 物件局部 +X 指向场景 -Y（库矩阵换回 Z-up 再比） */
+  const axis = await page.evaluate(() => {
+    const T = window.__dbg.THREE;
+    const m = new T.Matrix4().fromArray(window.__dbg.proxyMatrix('chair-den'));
+    const v = new T.Vector3(1, 0, 0).transformDirection(m);   // 库坐标（Y-up）
+    return [v.x, -v.z, v.y];                                 // 换回场景 Z-up
+  });
+  assert.ok(Math.abs(axis[0]) < 1e-4 && Math.abs(axis[1] + 1) < 1e-4 && Math.abs(axis[2]) < 1e-4,
+    `顺时针 90° 后局部 X 应指向场景 -Y，实际 ${JSON.stringify(axis)}`);
+
+  /* 连点四次应回到原朝向（90° × 4 = 360°） */
+  for (let i = 0; i < 3; i++) await page.evaluate(() => document.getElementById('rotZ90').click());
+  const backAxis = await page.evaluate(() => {
+    const T = window.__dbg.THREE;
+    const m = new T.Matrix4().fromArray(window.__dbg.proxyMatrix('chair-den'));
+    const v = new T.Vector3(1, 0, 0).transformDirection(m);
+    return [v.x, -v.z, v.y];
+  });
+  assert.ok(Math.abs(backAxis[0] - 1) < 1e-4 && Math.abs(backAxis[1]) < 1e-4
+    && Math.abs(backAxis[2]) < 1e-4, `连点四次应转回原朝向，实际 ${JSON.stringify(backAxis)}`);
+  await page.evaluate(() => document.getElementById('rotReset').click());
+
   await page.evaluate(() => document.getElementById('posReset').click());
   row = await readRow(page, 'posRow');
   assert.deepEqual(row.vals, denPos0, `平移重置应回 chair-den 的初值 ${denPos0}，实际 ${row.vals}`);
