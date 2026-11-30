@@ -34,8 +34,9 @@ function scaleUv(g, uvMeters) {
 
 function makeShape(d) {
   let g;
+  /* 场景尺寸 (w,h,d)：x=宽、y=进深、z=高；库几何是 Y-up，要换成 (w,d,h) */
   if (d.type === 'plane') g = new THREE.PlaneGeometry(d.w, d.h);
-  else g = new THREE.BoxGeometry(d.w, d.h, d.d);
+  else g = new THREE.BoxGeometry(d.w, d.d, d.h);
   return scaleUv(g, d.uvMeters ?? [1, 1]);
 }
 
@@ -52,14 +53,39 @@ function boundsOf(g) {
   return [lo, hi];
 }
 
+/* ── 场景坐标（Z-up：XY 是地面，Z 是高度）↔ 库坐标（Y-up）──────────
+   库只要求 item.matrix 是"米 + Y-up"，并自己把资产的几何绕 X -90° 转成
+   Y-up（IR.up:'z'）。所以这里给库的矩阵要先做一次同样的换轴：
+   场景 (x,y,z) → 库 (x,z,-y)。代理、线框、拾取也用库矩阵，和库 mesh 同一空间。 */
+const ZFIX = new THREE.Matrix4().makeRotationX(-Math.PI / 2);   // 场景 Z-up → 库 Y-up
+const ZFIX_INV = ZFIX.clone().invert();
+const FQ = new THREE.Quaternion().setFromRotationMatrix(ZFIX);
+const FQi = FQ.clone().invert();
+
+/** 场景点 → 库点（列向量） */
+const toLib = (p) => new THREE.Vector3(p[0], p[2], -p[1]);
+const toLibArray = (p) => toLib(p).toArray();
+/** 库点 → 场景点：库 (x,y,z) → 场景 (x,-z,y) */
+const toSceneArray = (p) => [round4(p[0]), round4(-p[2]), round4(p[1])];
+/** 场景旋转（欧拉 XYZ，度）→ 库旋转四元数：q_lib = fix · q_scene · fix⁻¹ */
+const toLibQuat = (rotDeg) => {
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+    ...rotDeg.map((v) => v * Math.PI / 180), 'XYZ'));
+  return FQ.clone().multiply(q).multiply(FQi);
+};
+/** 库旋转四元数 → 场景欧拉 XYZ（度） */
+const fromLibQuat = (qLib) => {
+  const q = FQi.clone().multiply(qLib).multiply(FQ);
+  const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+  const r = (v) => Math.round(v * 180 / Math.PI * 1e4) / 1e4;
+  return [r(e.x), r(e.y), r(e.z)];
+};
+
 function matrixOf(p) {
-  const o = new THREE.Object3D();
-  o.position.fromArray(p.pos ?? [0, 0, 0]);
-  const r = (p.rot ?? [0, 0, 0]).map(v => v * Math.PI / 180);
-  o.rotation.set(r[0], r[1], r[2]);
-  o.scale.fromArray(p.scale ?? [1, 1, 1]);
-  o.updateMatrix();
-  return o.matrix.toArray();
+  const t = new THREE.Vector3(...toLibArray(p.pos ?? [0, 0, 0]));
+  const q = toLibQuat(p.rot ?? [0, 0, 0]);
+  const s = new THREE.Vector3(...(p.scale ?? [1, 1, 1]));
+  return new THREE.Matrix4().compose(t, q, s).toArray();
 }
 
 /**
@@ -281,6 +307,8 @@ function buildProxies(nextIr, nextAssets) {
     const d = Math.max(0.01, b[1][2] - b[0][2]);
     const g = new THREE.BoxGeometry(w, h, d);
     g.translate((b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2, (b[0][2] + b[1][2]) / 2);
+    /* 资产几何本来就是库 Y-up（程序化 BoxGeometry 的 h 是高度、GLB 也是 Y-up），
+       代理盒直接照 bounds 建即可，不能再绕 X -90° */
     const proxy = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
     proxy.name = p.id;
     proxy.matrixAutoUpdate = false;
@@ -344,6 +372,9 @@ async function buildFromSpec() {
   const nextIr = {
     version: 1,
     units: 'm',
+    /* 场景是 Z-up（XY 地面 / Z 高度），但几何和 item.matrix 都已在示例侧
+       转成库 Y-up（matrixOf / makeShape / loadGlb 都不带 fix）。
+       这里必须写 'y' —— 写 'z' 会让库再给几何做一次 -90°，墙就躺倒了。 */
     up: 'y',
     assets: nextAssets,
     materials: nextMaterials,
@@ -364,9 +395,25 @@ async function buildFromSpec() {
         renderState: p.renderState ?? {},
       };
     }),
-    lights: spec.lights,
+    /* 场景文件里的灯 pos / target / shadowFocus 是 Z-up 场景坐标，
+       库按 Y-up 用，组装 IR 时统一换算（sun.dir 是角度对，库自己的口径，不动） */
+    lights: {
+      ...spec.lights,
+      slots: spec.lights.slots.map((s) => ({
+        ...s,
+        ...(s.pos ? { pos: toLibArray(s.pos) } : {}),
+        ...(s.target ? { target: toLibArray(s.target) } : {}),
+      })),
+      ...(spec.lights.shadowFocus ? { shadowFocus: toLibArray(spec.lights.shadowFocus) } : {}),
+    },
     env: spec.env,
-    atmosphere: spec.atmosphere,
+    atmosphere: {
+      ...spec.atmosphere,
+      fog: spec.atmosphere.fog ? {
+        ...spec.atmosphere.fog,
+        box: spec.atmosphere.fog.box?.map(toLibArray),
+      } : null,
+    },
   };
 
   const next = buildProxies(nextIr, nextAssets);
@@ -814,7 +861,8 @@ function syncSpec() {
         authored.decompose(pa, qa, sa);
         current.decompose(pc, qc, sc);
 
-        const posJson = [round4(pc.x), round4(pc.y), round4(pc.z)];
+        /* 矩阵是库坐标（Y-up），写回场景要换成 Z-up：场景 (x,y,z)=(lib.x,-lib.z,lib.y) */
+        const posJson = toSceneArray(pc.toArray());
         if (posJson.some((v, i) => v !== p.pos?.[i])) p.pos = posJson;
 
         /* rot 用面板的权威角度（rotEdit），不用矩阵分解 —— 分解出的等价形式
@@ -926,12 +974,16 @@ async function importGlbFile(file) {
   /* 先记住当前编辑，再往 spec 里加；装配失败就回滚，别留下一条打不开的资产 */
   syncSpec();
   const prevItemCount = spec.items.length;
+  /* GLB 是 glTF 标准 Y-up，up:'y' 不给 fix；只有本页按场景 Z-up 建的
+     程序化几何才需要 IR.up:'z' 的 -90° 换算。 */
   spec.glb[id] = { file: rel, up: 'y', uvMeters: [1, 1], center: 'xz-floor-y' };
   const itemId = uniqueId(id, new Set(spec.items.map((it) => it.id)));
+  /* 落点 = 相机 target（库 Y-up 坐标）换成场景 Z-up */
+  const at = toSceneArray([controls.target.x, controls.target.y, controls.target.z]);
   spec.items.push({
     id: itemId,
     asset: id,
-    pos: [round4(controls.target.x), 0, round4(controls.target.z)],
+    pos: [at[0], at[1], 0],
     rot: [0, 0, 0],
     materials: ['file'],
     label: stem,
@@ -1458,7 +1510,8 @@ const readTransform = (proxy, item) => {
   const s = new THREE.Vector3();
   proxy.matrix.decompose(p, q, s);
   return {
-    pos: [round4(p.x), round4(p.y), round4(p.z)],
+    /* 面板是场景口径：pos 从库矩阵换回 Z-up（rot 已经是场景角度，scale 通用） */
+    pos: toSceneArray(p.toArray()),
     rot: item ? [...(rotEdit.get(item.id) ?? [0, 0, 0])] : eulerDeg(q),
     scale: [round4(s.x), round4(s.y), round4(s.z)],
   };
@@ -1467,8 +1520,8 @@ const readTransform = (proxy, item) => {
 /** 把某一项变换写回代理和库。kind: 'pos' | 'rot' | 'scale'，rot 单位是度 */
 const applyTransform = (item, proxy, kind, vals) => {
   const t = readTransform(proxy, item);
-  const p = new THREE.Vector3(...t.pos);
-  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+  const p = new THREE.Vector3(...t.pos);          // 场景坐标（Z-up）
+  const qScene = new THREE.Quaternion().setFromEuler(new THREE.Euler(
     ...t.rot.map((v) => v * Math.PI / 180), 'XYZ',
   ));
   const s = new THREE.Vector3(...t.scale);
@@ -1476,9 +1529,12 @@ const applyTransform = (item, proxy, kind, vals) => {
   else if (kind === 'rot') {
     const deg = vals.map(round4);
     rotEdit.set(item.id, deg);            // 写权威角度，下次读回原样
-    q.setFromEuler(new THREE.Euler(...deg.map((v) => v * Math.PI / 180), 'XYZ'));
+    qScene.setFromEuler(new THREE.Euler(...deg.map((v) => v * Math.PI / 180), 'XYZ'));
   } else s.set(...vals);
-  const m = new THREE.Matrix4().compose(p, q, s);
+  /* 面板写的是场景坐标，写回库矩阵要换轴 */
+  const q = FQ.clone().multiply(qScene).multiply(FQi);
+  const libPos = toLibArray(p.toArray());
+  const m = new THREE.Matrix4().compose(new THREE.Vector3(...libPos), q, s);
   proxy.matrix.copy(m);
   proxy.updateMatrixWorld(true);
   renderer.setTransforms([{ id: item.id, matrix: m.toArray() }]);

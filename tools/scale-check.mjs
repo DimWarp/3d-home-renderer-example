@@ -109,7 +109,7 @@ try {
   });
   assert.ok(Array.isArray(saved.sofa.scale) && saved.sofa.scale[0] === 1.25,
     `sofa 的 scale 应落进 spec，实际 ${JSON.stringify(saved.sofa.scale)}`);
-  assert.deepEqual(saved.chair.rot, [0, -35, 0],
+  assert.deepEqual(saved.chair.rot, [0, 0, -35],
     `chair 手工写的 rot 被洗掉了：${JSON.stringify(saved.chair.rot)}`);
   assert.ok(Array.isArray(saved.chair.scale) && saved.chair.scale[0] > 1,
     `chair 的 scale 应落进 spec，实际 ${JSON.stringify(saved.chair.scale)}`);

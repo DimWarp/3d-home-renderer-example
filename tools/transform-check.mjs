@@ -3,7 +3,7 @@
  *
  * 断言：
  *   · 平移：X/Y/Z 三轴都能改（画面拖动锁 Y，但面板解锁）——输入框拖动 + 直接输入
- *   · 旋转：绕 X/Y/Z 改角度；[0,170,0] 显示成人写的形式而不是 [-180,10,-180]
+ *   · 旋转：绕 X/Y/Z 改角度；[0,0,170] 显示成人写的形式而不是 [-180,10,-180]
  *   · 三个重置都回到装配时场景文件记的值，没动过时按钮禁用
  *   · 全部走 setTransforms：不重建场景
  *   · syncSpec 回写 pos/rot，且没动过的物件字段保持原样
@@ -83,8 +83,8 @@ try {
   await page.waitForSelector('#rotRow input', { timeout: 10000 });
   const denPos0 = (await readRow(page, 'posRow')).vals;
   row = await readRow(page, 'rotRow');
-  assert.deepEqual(row.vals, [0, 170, 0],
-    `场景里写的 rot [0,170,0] 应原样显示，实际 ${JSON.stringify(row.vals)}`);
+  assert.deepEqual(row.vals, [0, 0, 170],
+    `场景里写的 rot [0,0,170] 应原样显示，实际 ${JSON.stringify(row.vals)}`);
   assert.equal(row.resetDisabled, true, '没动过旋转的物件，旋转重置应禁用');
 
   await setInput(page, '#rotRow input[data-axis="y"]', 90);
@@ -107,12 +107,12 @@ try {
     await setInput(page, '#rotRow input[data-axis="x"]', x);
     const v = (await readRow(page, 'rotRow')).vals;
     assert.equal(v[0], x, `设 X=${x} 后显示应一致，实际 ${v[0]}`);
-    assert.equal(v[1], 170, `X=${x} 时 Y 跳了：${v[1]}（应为 170）`);
-    assert.equal(v[2], 0, `X=${x} 时 Z 跳了：${v[2]}（应为 0）`);
+    assert.equal(v[1], 0, `X=${x} 时 Y 跳了：${v[1]}（应为 0）`);
+    assert.equal(v[2], 170, `X=${x} 时 Z 跳了：${v[2]}（应为 170）`);
   }
   await page.evaluate(() => document.getElementById('rotReset').click());
   row = await readRow(page, 'rotRow');
-  assert.deepEqual(row.vals, [0, 170, 0], `旋转重置应回 [0,170,0]，实际 ${JSON.stringify(row.vals)}`);
+  assert.deepEqual(row.vals, [0, 0, 170], `旋转重置应回 [0,0,170]，实际 ${JSON.stringify(row.vals)}`);
   assert.equal(row.resetDisabled, true, '旋转重置后按钮应回到禁用');
 
   await page.evaluate(() => document.getElementById('posReset').click());
@@ -151,8 +151,8 @@ try {
     };
   });
   assert.equal(saved.sofa.pos[1], 2.5, `sofa 的 pos 应落进 spec，实际 ${JSON.stringify(saved.sofa.pos)}`);
-  assert.deepEqual(saved.den.rot, [0, 90, 0], `chair-den 的 rot 应落进 spec，实际 ${JSON.stringify(saved.den.rot)}`);
-  assert.deepEqual(saved.lamp.rot, [0, -35, 0], '没动过的 rot 不该被洗掉');
+  assert.deepEqual(saved.den.rot, [0, 90, 170], `chair-den 的 rot 应落进 spec，实际 ${JSON.stringify(saved.den.rot)}`);
+  assert.deepEqual(saved.lamp.rot, [0, 0, -35], '没动过的 rot 不该被洗掉');
 
   /* X 跨 90 后保存：写回的必须是面板角度本身，不是矩阵分解的等价形式 */
   await page.evaluate(() => {
@@ -161,11 +161,12 @@ try {
     window.__dbg.syncSpec();
   });
   const denRot = await page.evaluate(() => window.__dbg.spec.items.find((i) => i.id === 'chair-den').rot);
-  assert.deepEqual(denRot, [120, 90, 0],
-    `X=120 保存应写 [120,90,0]，实际 ${JSON.stringify(denRot)}（矩阵分解会写成等价形式）`);
+  assert.deepEqual(denRot, [120, 90, 170],
+    `X=120 保存应写 [120,90,170]，实际 ${JSON.stringify(denRot)}（矩阵分解会写成等价形式）`);
 
   /* ── 6. 画面拖动仍限制在水平面 ── */
-  const before = await page.evaluate(() => window.__dbg.spec.items.find((i) => i.id === 'chair-living').pos[1]);
+  /* 画面拖动锁的是高度：库 Y = 场景 Z。两边都取库 Y 比，别混场景/库口径 */
+  const before = await page.evaluate(() => window.__dbg.proxyCenter('chair-living')[1]);
   const pt = await page.evaluate(() => {
     const d = window.__dbg;
     const [x, y, z] = d.proxyCenter('chair-living');
@@ -178,7 +179,7 @@ try {
   await page.mouse.up();
   const after = await page.evaluate(() => window.__dbg.proxyCenter('chair-living')[1]);
   assert.ok(Math.abs(after - before) < 1e-6,
-    `画面拖动不该改变 Y：${before} → ${after}`);
+    `画面拖动不该改变高度（库 Y / 场景 Z）：${before} → ${after}`);
 
   assert.deepEqual(errors, [], `页面报错：${errors.join(' | ')}`);
   console.log('[transform] ok  平移 XYZ 解锁 · 旋转 XYZ · 三重置 · 不重建 · syncSpec 落盘 · 画面拖动仍锁 Y');

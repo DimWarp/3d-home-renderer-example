@@ -4,6 +4,11 @@
 
 库只产出像素、不产出界面，所以库能做什么只能在这里看。
 
+**坐标约定**：`scenes/showroom.json` 是 **Z-up**——X/Y 是地面、Z 是房间高度
+（`up:'z'`，物件的 `pos[2]` 就是高度，旋转绕场景 Z 是水平转向）。库内部固定 Y-up，
+示例在 `matrixOf()` 一处把它转成库坐标（场景 (x,y,z) → 库 (x,z,-y)），
+面板与场景文件口径一致，拾取/拖动/灯光按库口径换算。`npm run zup:check` 验收。
+
 | 页面 | 装什么 |
 |---|---|
 | `index.html` | 仪表盘：能力清单 + 指向各用例 + 当前状态 |
@@ -143,7 +148,7 @@ pages/     四个页面（一页一用例）
 scenes/    IR 数据（M1-3 起）
 baseline/  views.json（机位契约）；*.png 为临时基线，不入库
 legacy/    冻结的参考场景 + sha256 指纹
-tools/     capture / compare / verify / freeze-scene / editor-check / scale-check / transform-check /
+tools/     capture / compare / verify / freeze-scene / editor-check / scale-check / transform-check / zup-check /
            msaa-check（MSAA 档位有效性：中间过渡像素定量断言）/ vite-editor-fs（编辑器落盘接口）
 docs/      coverage.md（覆盖矩阵）/ design.md（怎么拍、怎么判）
 ```
