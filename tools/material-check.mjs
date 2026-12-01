@@ -104,7 +104,7 @@ try {
   assert.equal(card.slots, 6, `沙发应该有 6 个材质槽，实际 ${card.slots}`);
   assert.ok(card.options.includes('文件'), '下拉里没有"文件"');
   assert.ok(card.options.includes('无'), '下拉里没有"无"');
-  assert.ok(card.options.includes('橡木'), '下拉里没有内建材质');
+  assert.ok(card.options.includes('蜜色橡木'), '下拉里没有内建材质（legacy 名：蜜色橡木 Honey oak）');
   assert.ok(card.params >= 2, `槽位参数太少：${card.params}`);
   /* 沙发的 0 号槽默认是「文件」材质（GLB 原贴图），现在不是"只有颜色/粗糙度"了 */
   assert.ok(/贴图取自 GLB/.test(card.note), `文件材质说明不对：${card.note}`);

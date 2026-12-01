@@ -987,14 +987,18 @@ function updateSlotBox() {
 let selLocal = new THREE.Matrix4();   // 局部包围盒：中心平移
 let selGeoKey = '';
 
+/* 内建材质的显示名（id 来自库的材质目录 = legacy 的材质目录）。
+   名字不能撞：baseOptions 按名字去重，撞了后一项就从下拉里消失、显示成"无"。 */
 const BASE_NAMES = {
-  oak: '橡木', walnut: '胡桃木', darkwood: '深色木', whiteoak: '白橡',
-  /* plaster 与 limewash 是两种基底（配色不同），显示名不能撞：
-     撞了 baseOptions 会按名字去重，墙面的 plaster 就从下拉里消失、显示成"无" */
-  plaster: '石膏灰泥', limewash: '石灰洗', clay: '黏土涂料', paint: '乳胶漆',
-  boucle: '圈绒', rug: '短绒', shortpile: '短绒', fabric: '织物',
-  linen: '亚麻', velvet: '丝绒', generic: '纯色', rust: '锈蚀金属',
-  glass: '玻璃', pane: '玻璃',
+  oak: '蜜色橡木', whiteoak: '白橡木', walnut: '胡桃木', smoked: '烟熏橡木', ash: '黑梣木',
+  darkwood: '深色木器',
+  concrete: '混凝土', terrazzo: '水磨石', travertine: '洞石', marble: '大理石', slate: '板岩',
+  metal: '金属',
+  linen: '亚麻', wool: '灰羊毛', boucle: '圈绒', rust: '锈红羊毛', knit: '燕麦针织',
+  velvet: '藏青丝绒', ochre: '赭黄丝绒', leather: '干邑皮革', felt: '炭灰毛毡',
+  rug: '短绒地毯', shortpile: '短绒地毯', fabric: '织物',
+  paint: '乳胶漆', chalk: '白灰墙', limewash: '石灰洗', clay: '陶土', plaster: '石膏灰泥',
+  glass: '玻璃', pane: '玻璃', generic: '纯色',
 };
 
 
@@ -1728,20 +1732,61 @@ function renderSlotParams(item, asset, i) {
   }
 
   if (entry.kind === 'file') {
-    const pbr = entry.desc.pbr ?? {};
-    const colors = document.createElement('div');
-    colors.className = 'prow colors';
-    colors.innerHTML = `<span>颜色</span><div class="swatches"><input type="color" value="${
-      pbr.color ?? '#cccccc'}"></div>`;
-    colors.querySelector('input').addEventListener('input', (e) => {
-      pbr.color = e.target.value;
-      applyParams(item, i, { color: pbr.color });
-    });
-    host.appendChild(colors);
-    host.appendChild(rangeRow('粗糙度', pbr.roughness ?? 1, 0, 1, 0.01, (v) => {
-      pbr.roughness = v;
-      applyParams(item, i, { roughness: v });
-    }));
+    /* 无基底材质（GLB 原材质）能调什么**由库报**：describe().fileMaterialParams。
+       页面不自己猜"文件材质支持颜色/粗糙度/贴图缩放" —— 库以后多一项（比如自发光），
+       这里自动出现。 */
+    const pbr = entry.desc.pbr ?? (entry.desc.pbr = {});
+    const curFile = (ir) => {
+      switch (ir) {
+        case 'color': return pbr.color ?? '#cccccc';
+        case 'roughness': return pbr.roughness ?? 1;
+        case 'metalness': return pbr.metalness ?? 0;
+        case 'textureScale': return pbr.textureScale ?? 1;
+        case 'textureRotation': return pbr.textureRotation ?? 0;
+        case 'normalScale': return pbr.normal?.scale ?? 1;
+        case 'emissive.intensity': return pbr.emissive?.intensity ?? 0;
+        case 'emissive.color': return pbr.emissive?.color ?? '#000000';
+        default: return 1;
+      }
+    };
+    const putFile = (ir, v) => {
+      switch (ir) {
+        case 'color': pbr.color = v; break;
+        case 'roughness': pbr.roughness = v; break;
+        case 'metalness': pbr.metalness = v; break;
+        case 'textureScale': pbr.textureScale = v; break;
+        case 'textureRotation': pbr.textureRotation = v; break;
+        case 'normalScale': pbr.normal = { ...(pbr.normal ?? {}), scale: v }; break;
+        case 'emissive.intensity': pbr.emissive = { ...(pbr.emissive ?? {}), intensity: v }; break;
+        case 'emissive.color': pbr.emissive = { ...(pbr.emissive ?? {}), color: v }; break;
+        default: return;
+      }
+      if (ir === 'emissive.intensity') applyParams(item, i, { emissive: { intensity: v } });
+      else if (ir === 'emissive.color') applyParams(item, i, { emissive: { color: v } });
+      else applyParams(item, i, { [ir]: v });
+    };
+
+    let lastGroup = null;
+    for (const p of caps.fileMaterialParams ?? []) {
+      const value = curFile(p.ir);
+      if (p.group !== lastGroup) {
+        lastGroup = p.group;
+        const grp = document.createElement('div');
+        grp.className = 'grp';
+        grp.textContent = p.group;
+        host.appendChild(grp);
+      }
+      if (p.type === 'color') {
+        const row = document.createElement('div');
+        row.className = 'prow colors';
+        row.innerHTML = `<span>${p.label}</span><div class="swatches"><input type="color" value="${value}"></div>`;
+        row.querySelector('input').addEventListener('input', (e) => putFile(p.ir, e.target.value));
+        host.appendChild(row);
+      } else {
+        host.appendChild(rangeRow(p.label, value, p.min ?? 0, p.max ?? 1, p.step ?? 0.01, (v) => putFile(p.ir, v)));
+      }
+    }
+
     const note = document.createElement('div');
     note.className = 'empty';
     const maps = [
@@ -1751,75 +1796,128 @@ function renderSlotParams(item, asset, i) {
       pbr.emissive?.map ? '自发光' : null,
     ].filter(Boolean);
     note.textContent = maps.length
-      ? `贴图取自 GLB 原文件：${maps.join(' / ')}。下面两个是乘数。`
+      ? `贴图取自 GLB 原文件：${maps.join(' / ')}。贴图缩放/旋转与法线强度是乘数。`
       : '这件资产的 GLB 没有贴图，只有平色与粗糙度。';
     host.appendChild(note);
     return;
   }
 
-  const bp = caps.baseParams[entry.base];
-  const s = entry.desc.surface ?? {};
-  const bumpAmt = entry.desc.bump?.amount ?? 1;
+  /* ── §8.8 参数面 ────────────────────────────────────────────────
+   * 每个基底能调什么由库按六类「有/无」矩阵裁剪好（describe().materialParams），
+   * 页面只把 schema 渲染成控件 —— 这里不硬编码任何一项，也不放"年轮数/扭曲"
+   * 那种内核工艺参数（它们已收进基底内部）。
+   *
+   * 读值顺序：descriptor 里写过的 → schema 的 def（基底的出厂值）。
+   * 写值一次做两件事：更新 descriptor（保存场景要用）+ patch（画面立刻变）。 */
+  const schema = caps.materialParams[entry.base] ?? [];
+  const d = entry.desc;
+  const pbr = d.pbr ?? (d.pbr = {});
+  const cur = (p) => {
+    switch (p.ir) {
+      case 'color': return pbr.color ?? p.def;
+      case 'roughness': return pbr.roughness ?? p.def;
+      case 'metalness': return pbr.metalness ?? p.def;
+      case 'emissive.intensity': return pbr.emissive?.intensity ?? p.def;
+      case 'emissive.color': return pbr.emissive?.color ?? p.def;
+      case 'textureScale': return pbr.textureScale ?? p.def;
+      case 'textureRotation': return pbr.textureRotation ?? p.def;
+      case 'normalScale': return pbr.normal?.scale ?? p.def;
+      case 'unevennessScale': return d.unevenness?.scale ?? p.def;
+      case 'unevennessRotation': return d.unevenness?.rotation ?? p.def;
+      case 'unevennessAmount': return d.unevenness?.amount ?? p.def;
+      case 'overlayTexture': return d.overlay?.texture ?? p.def;
+      case 'overlayScale': return d.overlay?.scale ?? p.def;
+      case 'overlayStrength': return d.overlay?.strength ?? p.def;
+      case 'clearcoat': return pbr.clearcoat ?? p.def;
+      case 'clearcoatRoughness': return pbr.clearcoatRoughness ?? p.def;
+      case 'transmission': return pbr.transmission ?? p.def;
+      case 'thickness': return pbr.thickness ?? p.def;
+      case 'attenuationColor': return pbr.attenuationColor ?? p.def;
+      case 'ior': return pbr.ior ?? p.def;
+      case 'sheen': return pbr.sheen ?? p.def;
+      case 'sheenColor': return pbr.sheenColor ?? p.def;
+      case 'sheenRoughness': return pbr.sheenRoughness ?? p.def;
+      case 'anisotropy': return pbr.anisotropy ?? p.def;
+      case 'anisotropyRotation': return pbr.anisotropyRotation ?? p.def;
+      case 'specularIntensity': return pbr.specularIntensity ?? p.def;
+      case 'specularColor': return pbr.specularColor ?? p.def;
+      default: return p.def;
+    }
+  };
+  const put = (ir, v) => {
+    switch (ir) {
+      case 'color': pbr.color = v; break;
+      case 'roughness': pbr.roughness = v; break;
+      case 'metalness': pbr.metalness = v; break;
+      case 'emissive.intensity': pbr.emissive = { ...(pbr.emissive ?? {}), intensity: v }; break;
+      case 'emissive.color': pbr.emissive = { ...(pbr.emissive ?? {}), color: v }; break;
+      case 'textureScale': pbr.textureScale = v; break;
+      case 'textureRotation': pbr.textureRotation = v; break;
+      case 'normalScale': pbr.normal = { ...(pbr.normal ?? {}), map: pbr.normal?.map ?? null, scale: v }; break;
+      case 'unevennessScale': d.unevenness = { ...(d.unevenness ?? {}), scale: v }; break;
+      case 'unevennessRotation': d.unevenness = { ...(d.unevenness ?? {}), rotation: v }; break;
+      case 'unevennessAmount': d.unevenness = { ...(d.unevenness ?? {}), amount: v }; break;
+      case 'overlayTexture': d.overlay = { ...(d.overlay ?? { scale: 1, strength: 100 }), texture: v }; break;
+      case 'overlayScale': d.overlay = { ...(d.overlay ?? { texture: 'none', strength: 100 }), scale: v }; break;
+      case 'overlayStrength': d.overlay = { ...(d.overlay ?? { texture: 'none', scale: 1 }), strength: v }; break;
+      case 'clearcoat': pbr.clearcoat = v; break;
+      case 'clearcoatRoughness': pbr.clearcoatRoughness = v; break;
+      case 'transmission': pbr.transmission = v; break;
+      case 'thickness': pbr.thickness = v; break;
+      case 'attenuationColor': pbr.attenuationColor = v; break;
+      case 'ior': pbr.ior = v; break;
+      case 'sheen': pbr.sheen = v; break;
+      case 'sheenColor': pbr.sheenColor = v; break;
+      case 'sheenRoughness': pbr.sheenRoughness = v; break;
+      case 'anisotropy': pbr.anisotropy = v; break;
+      case 'anisotropyRotation': pbr.anisotropyRotation = v; break;
+      case 'specularIntensity': pbr.specularIntensity = v; break;
+      case 'specularColor': pbr.specularColor = v; break;
+      default: return;
+    }
+  };
+  /* patch 的字段名与 schema 的 ir 一致，只有自发光是嵌套对象 */
+  const applyOne = (ir, v) => {
+    if (ir === 'emissive.intensity') applyParams(item, i, { emissive: { intensity: v } });
+    else if (ir === 'emissive.color') applyParams(item, i, { emissive: { color: v } });
+    else applyParams(item, i, { [ir]: v });
+  };
 
-  /* 三档配色 */
-  if (s.colors?.length) {
-    const row = document.createElement('div');
-    row.className = 'prow colors';
-    row.innerHTML = `<span>配色</span><div class="swatches">${
-      [0, 1, 2].map((k) => `<input type="color" data-k="${k}" value="${s.colors[k] ?? '#ffffff'}">`).join('')
-    }</div>`;
-    row.querySelectorAll('input').forEach((inp) => {
-      inp.addEventListener('input', () => {
-        s.colors[Number(inp.dataset.k)] = inp.value;
-        applyParams(item, i, { colors: [...s.colors] });
+  let lastGroup = null;
+  for (const p of schema) {
+    const value = cur(p);
+    if (p.group !== lastGroup) {
+      lastGroup = p.group;
+      const grp = document.createElement('div');
+      grp.className = 'grp';
+      grp.textContent = p.group;
+      host.appendChild(grp);
+    }
+    if (p.type === 'color') {
+      const row = document.createElement('div');
+      row.className = 'prow colors';
+      row.innerHTML = `<span>${p.label}</span><div class="swatches"><input type="color" value="${value}"></div>`;
+      row.querySelector('input').addEventListener('input', (e) => {
+        put(p.ir, e.target.value);
+        applyOne(p.ir, e.target.value);
       });
-    });
-    host.appendChild(row);
-  }
-
-  /* 一块料多大 */
-  if (s.size) {
-    const row = document.createElement('div');
-    row.className = 'prow size';
-    row.innerHTML = `<span>一块料</span><div class="duo">`
-      + `<input type="number" min="0.01" step="0.05" data-k="0" value="${s.size[0]}">`
-      + `<input type="number" min="0.01" step="0.05" data-k="1" value="${s.size[1]}"></div>`;
-    row.querySelectorAll('input').forEach((inp) => {
-      inp.addEventListener('change', () => {
-        s.size[Number(inp.dataset.k)] = Math.max(0.01, Number(inp.value) || 0.01);
-        applyParams(item, i, { size: [...s.size] });
+      host.appendChild(row);
+    } else if (p.type === 'enum') {
+      const row = document.createElement('div');
+      row.className = 'prow';
+      row.innerHTML = `<span>${p.label}</span><select>${(p.options ?? [])
+        .map((o) => `<option value="${o}"${o === value ? ' selected' : ''}>${o}</option>`).join('')}</select>`;
+      row.querySelector('select').addEventListener('change', (e) => {
+        put(p.ir, e.target.value);
+        applyOne(p.ir, e.target.value);
       });
-    });
-    host.appendChild(row);
-  }
-
-  host.appendChild(rangeRow('颗粒', bumpAmt, 0, 1, 0.01, (v) => {
-    entry.desc.bump = { ...(entry.desc.bump ?? { scale: 28 }), amount: v };
-    applyParams(item, i, { bump: v });
-  }));
-
-  /* 基底四个专属参数：名字和范围都来自 describe().baseParams */
-  if (bp) {
-    for (let k = 0; k < Math.min(4, s.params?.length ?? 0); k++) {
-      const [min, max, step] = bp.ranges[k] ?? [0, 1, 0.01];
-      host.appendChild(rangeRow(bp.labels[k] ?? `参数 ${k + 1}`, s.params[k], min, max, step, (v) => {
-        s.params[k] = v;
-        applyParams(item, i, { params: [...s.params] });
+      host.appendChild(row);
+    } else {
+      host.appendChild(rangeRow(p.label, value, p.min ?? 0, p.max ?? 1, p.step ?? 0.01, (v) => {
+        put(p.ir, v);
+        applyOne(p.ir, v);
       }));
     }
-  }
-
-  /* 拼缝（有才显示） */
-  if (entry.desc.pattern) {
-    const pat = entry.desc.pattern;
-    host.appendChild(rangeRow('缝宽', pat.seam ?? 0.0055, 0, 0.02, 0.0005, (v) => {
-      pat.seam = v;
-      applyParams(item, i, { seam: v });
-    }));
-    host.appendChild(rangeRow('每块色差', pat.tint ?? 0, 0, 0.5, 0.01, (v) => {
-      pat.tint = v;
-      applyParams(item, i, { seamTint: v });
-    }));
   }
 }
 
