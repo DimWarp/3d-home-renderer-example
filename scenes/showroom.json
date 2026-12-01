@@ -382,30 +382,102 @@
       ],
       "center": "xz-floor-y"
     },
-    "chair": {
-      "file": "furniture/chair.glb",
+    "ceiling-fan-free": {
+      "file": "imported/ceiling-fan-free.glb",
       "up": "y",
       "uvMeters": [
-        0.52,
-        0.76
+        1,
+        1
+      ],
+      "center": "xz-floor-y"
+    },
+    "a-floor-lamp": {
+      "file": "imported/a-floor-lamp.glb",
+      "up": "y",
+      "uvMeters": [
+        1,
+        1
+      ],
+      "center": "xz-floor-y"
+    },
+    "argon-4704-wall-lamp": {
+      "file": "imported/argon-4704-wall-lamp.glb",
+      "up": "y",
+      "uvMeters": [
+        1,
+        1
+      ],
+      "center": "xz-floor-y"
+    },
+    "ceiling-light": {
+      "file": "imported/ceiling-light.glb",
+      "up": "y",
+      "uvMeters": [
+        1,
+        1
+      ],
+      "center": "xz-floor-y"
+    },
+    "workspace": {
+      "file": "imported/workspace.glb",
+      "up": "y",
+      "uvMeters": [
+        1,
+        1
+      ],
+      "center": "xz-floor-y"
+    },
+    "wardrobe": {
+      "file": "imported/wardrobe.glb",
+      "up": "y",
+      "uvMeters": [
+        1,
+        1
+      ],
+      "center": "xz-floor-y"
+    },
+    "chair-2": {
+      "file": "imported/chair.glb",
+      "up": "y",
+      "uvMeters": [
+        1,
+        1
+      ],
+      "center": "xz-floor-y"
+    },
+    "modern-painting": {
+      "file": "imported/modern-painting.glb",
+      "up": "y",
+      "uvMeters": [
+        1,
+        1
+      ],
+      "center": "xz-floor-y"
+    },
+    "zz-plant-in-ceramic-pot-crafted-by-jerov": {
+      "file": "imported/zz-plant-in-ceramic-pot-crafted-by-jerov.glb",
+      "up": "y",
+      "uvMeters": [
+        1,
+        1
+      ],
+      "center": "xz-floor-y"
+    },
+    "television": {
+      "file": "imported/television.glb",
+      "up": "y",
+      "uvMeters": [
+        1,
+        1
       ],
       "center": "xz-floor-y"
     },
     "rug": {
-      "file": "soft/rug.glb",
+      "file": "imported/rug.glb",
       "up": "y",
       "uvMeters": [
-        2.03,
-        3.32
-      ],
-      "center": "xz-floor-y"
-    },
-    "plant": {
-      "file": "plant/zz_plant_in_ceramic_pot__crafted_by_jerovdl.glb",
-      "up": "y",
-      "uvMeters": [
-        0.21,
-        0.31
+        1,
+        1
       ],
       "center": "xz-floor-y"
     }
@@ -680,8 +752,8 @@
       "id": "sofa",
       "asset": "sofa",
       "pos": [
-        -2.3,
-        1.55,
+        -2.1548,
+        1.4519,
         0
       ],
       "rot": [
@@ -693,303 +765,259 @@
       "materials": [
         "file"
       ],
-      "label": "三人沙发"
+      "label": "三人沙发",
+      "scale": [
+        1.24,
+        1.24,
+        1.24
+      ]
+    },
+    {
+      "id": "ceiling-fan-free",
+      "asset": "ceiling-fan-free",
+      "pos": [
+        -0.0691,
+        0.0569,
+        1.806
+      ],
+      "rot": [
+        0,
+        0,
+        0
+      ],
+      "materials": [
+        "file"
+      ],
+      "label": "ceiling_fan_free",
+      "scale": [
+        0.34,
+        0.34,
+        0.34
+      ],
+      "animation": {
+        "clips": [
+          {
+            "clip": "0",
+            "on": true,
+            "loop": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "a-floor-lamp",
+      "asset": "a-floor-lamp",
+      "pos": [
+        -3.4313,
+        1.3399,
+        0
+      ],
+      "rot": [
+        0,
+        0,
+        -90
+      ],
+      "materials": [
+        "file"
+      ],
+      "label": "a_floor_lamp",
+      "scale": [
+        0.14,
+        0.14,
+        0.14
+      ]
+    },
+    {
+      "id": "argon-4704-wall-lamp",
+      "asset": "argon-4704-wall-lamp",
+      "pos": [
+        1.1986,
+        0.6953,
+        1.6667
+      ],
+      "rot": [
+        0,
+        0,
+        90
+      ],
+      "materials": [
+        "file"
+      ],
+      "label": "argon_4704_wall_lamp"
+    },
+    {
+      "id": "ceiling-light",
+      "asset": "ceiling-light",
+      "pos": [
+        2.5296,
+        -0.1595,
+        2.4788
+      ],
+      "rot": [
+        0,
+        0,
+        0
+      ],
+      "materials": [
+        "file"
+      ],
+      "label": "ceiling_light",
+      "scale": [
+        0.26,
+        0.26,
+        0.26
+      ]
+    },
+    {
+      "id": "workspace",
+      "asset": "workspace",
+      "pos": [
+        1.9128,
+        1.1304,
+        0
+      ],
+      "rot": [
+        0,
+        0,
+        -90
+      ],
+      "materials": [
+        "file"
+      ],
+      "label": "workspace",
+      "scale": [
+        0.14,
+        0.14,
+        0.14
+      ]
+    },
+    {
+      "id": "wardrobe",
+      "asset": "wardrobe",
+      "pos": [
+        3.6659,
+        1.0987,
+        0
+      ],
+      "rot": [
+        0,
+        0,
+        -90
+      ],
+      "materials": [
+        "file"
+      ],
+      "label": "wardrobe"
+    },
+    {
+      "id": "chair-2",
+      "asset": "chair-2",
+      "pos": [
+        -0.0113,
+        1.0921,
+        0
+      ],
+      "rot": [
+        0,
+        0,
+        -180
+      ],
+      "materials": [
+        "file"
+      ],
+      "label": "chair"
+    },
+    {
+      "id": "modern-painting",
+      "asset": "modern-painting",
+      "pos": [
+        0.0349,
+        1.9641,
+        1.2486
+      ],
+      "rot": [
+        0,
+        0,
+        -90
+      ],
+      "materials": [
+        "file"
+      ],
+      "label": "modern_painting",
+      "scale": [
+        0.03,
+        0.03,
+        0.03
+      ]
+    },
+    {
+      "id": "zz-plant-in-ceramic-pot-crafted-by-jerov",
+      "asset": "zz-plant-in-ceramic-pot-crafted-by-jerov",
+      "pos": [
+        3.5628,
+        -0.6836,
+        0
+      ],
+      "rot": [
+        0,
+        0,
+        0
+      ],
+      "materials": [
+        "file"
+      ],
+      "label": "zz_plant_in_ceramic_pot__crafted_by_jerovdl",
+      "scale": [
+        2.1,
+        2.1,
+        2.1
+      ]
+    },
+    {
+      "id": "television",
+      "asset": "television",
+      "pos": [
+        -2.1479,
+        -1.363,
+        0
+      ],
+      "rot": [
+        0,
+        0,
+        -180
+      ],
+      "materials": [
+        "file"
+      ],
+      "label": "television",
+      "scale": [
+        0.13,
+        0.13,
+        0.13
+      ]
     },
     {
       "id": "rug",
       "asset": "rug",
       "pos": [
-        -2.3,
-        0.25,
-        0.01
-      ],
-      "rot": [
-        0,
-        0,
-        0
-      ],
-      "scale": [
-        0.45,
-        0.45,
-        0.45
-      ],
-      "slots": 2,
-      "materials": [
-        "rug-pile"
-      ],
-      "label": "短绒地毯"
-    },
-    {
-      "id": "chair-living",
-      "asset": "chair",
-      "pos": [
-        -0.55,
-        0.25,
+        -2.1415,
+        0.9384,
         0
       ],
       "rot": [
         0,
         0,
-        -35
+        -90
       ],
-      "slots": 1,
       "materials": [
         "file"
       ],
-      "label": "客厅单椅"
-    },
-    {
-      "id": "coffee-top",
-      "asset": "unit-box",
-      "pos": [
-        -2.3,
-        0.15,
-        0.42
-      ],
+      "label": "rug",
       "scale": [
-        1.3,
-        0.07,
-        0.7
-      ],
-      "materials": [
-        "glass-table"
-      ],
-      "label": "茶几台面"
-    },
-    {
-      "id": "coffee-leg-a",
-      "asset": "unit-box",
-      "pos": [
-        -2.85,
-        0.43,
-        0.2
-      ],
-      "scale": [
-        0.06,
-        0.4,
-        0.06
-      ],
-      "materials": [
-        "metal-dark"
-      ],
-      "label": "茶几腿 · 前左"
-    },
-    {
-      "id": "coffee-leg-b",
-      "asset": "unit-box",
-      "pos": [
-        -1.75,
-        0.43,
-        0.2
-      ],
-      "scale": [
-        0.06,
-        0.4,
-        0.06
-      ],
-      "materials": [
-        "metal-dark"
-      ],
-      "label": "茶几腿 · 前右"
-    },
-    {
-      "id": "coffee-leg-c",
-      "asset": "unit-box",
-      "pos": [
-        -2.85,
-        -0.13,
-        0.2
-      ],
-      "scale": [
-        0.06,
-        0.4,
-        0.06
-      ],
-      "materials": [
-        "metal-dark"
-      ],
-      "label": "茶几腿 · 后左"
-    },
-    {
-      "id": "coffee-leg-d",
-      "asset": "unit-box",
-      "pos": [
-        -1.75,
-        -0.13,
-        0.2
-      ],
-      "scale": [
-        0.06,
-        0.4,
-        0.06
-      ],
-      "materials": [
-        "metal-dark"
-      ],
-      "label": "茶几腿 · 后右"
-    },
-    {
-      "id": "desk-top",
-      "asset": "unit-box",
-      "pos": [
-        2.35,
-        1.5,
-        0.74
-      ],
-      "scale": [
-        1.7,
-        0.07,
-        0.8
-      ],
-      "materials": [
-        "desk-oak"
-      ],
-      "label": "书桌台面"
-    },
-    {
-      "id": "desk-leg-a",
-      "asset": "unit-box",
-      "pos": [
-        1.6,
-        1.8,
-        0.36
-      ],
-      "scale": [
-        0.07,
-        0.72,
-        0.07
-      ],
-      "materials": [
-        "metal-dark"
-      ],
-      "label": "书桌腿 · 前左"
-    },
-    {
-      "id": "desk-leg-b",
-      "asset": "unit-box",
-      "pos": [
-        3.1,
-        1.8,
-        0.36
-      ],
-      "scale": [
-        0.07,
-        0.72,
-        0.07
-      ],
-      "materials": [
-        "metal-dark"
-      ],
-      "label": "书桌腿 · 前右"
-    },
-    {
-      "id": "desk-leg-c",
-      "asset": "unit-box",
-      "pos": [
-        1.6,
-        1.2,
-        0.36
-      ],
-      "scale": [
-        0.07,
-        0.72,
-        0.07
-      ],
-      "materials": [
-        "metal-dark"
-      ],
-      "label": "书桌腿 · 后左"
-    },
-    {
-      "id": "desk-leg-d",
-      "asset": "unit-box",
-      "pos": [
-        3.1,
-        1.2,
-        0.36
-      ],
-      "scale": [
-        0.07,
-        0.72,
-        0.07
-      ],
-      "materials": [
-        "metal-dark"
-      ],
-      "label": "书桌腿 · 后右"
-    },
-    {
-      "id": "chair-den",
-      "asset": "chair",
-      "pos": [
-        2.35,
-        0.72,
-        0
-      ],
-      "rot": [
-        0,
-        0,
-        170
-      ],
-      "slots": 1,
-      "materials": [
-        "file"
-      ],
-      "label": "书房椅子"
-    },
-    {
-      "id": "shelf",
-      "asset": "unit-box",
-      "pos": [
-        3.72,
-        0.3,
-        1.2
-      ],
-      "scale": [
-        0.4,
-        2.4,
-        1.6
-      ],
-      "materials": [
-        "desk-oak"
-      ],
-      "label": "书架"
-    },
-    {
-      "id": "plant",
-      "asset": "plant",
-      "pos": [
-        3.5,
-        -1.35,
-        0
-      ],
-      "scale": [
-        2.2,
-        2.2,
-        2.2
-      ],
-      "slots": 5,
-      "materials": [
-        "ceramic",
-        "leaf",
-        "leaf",
-        "leaf",
-        "leaf"
-      ],
-      "label": "绿植"
-    },
-    {
-      "id": "art",
-      "asset": "art",
-      "pos": [
-        2.35,
-        1.96,
-        1.75
-      ],
-      "materials": [
-        "art-warm"
-      ],
-      "label": "挂画"
+        0.5,
+        0.5,
+        0.5
+      ]
     }
   ],
   "lights": {
@@ -1032,6 +1060,18 @@
           2.3
         ],
         "distance": 4.5,
+        "decay": 2
+      },
+      {
+        "type": "point",
+        "color": "#c2d2ff",
+        "intensity": 1.2,
+        "pos": [
+          0.5,
+          2.4,
+          2.6
+        ],
+        "distance": 18,
         "decay": 2
       }
     ],
