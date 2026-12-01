@@ -127,10 +127,16 @@ export function moodAt(hour) {
     dir: [round(key.az, 2), round(Math.max(isSun ? 1.2 : 4, key.alt), 2)],
     color: (isSun ? sunColor : moonColor).clone(),
     intensity: round(isSun ? sunI : moonI, 3),
-    /* 环境底子 */
+    /* 环境底子。
+       半球光白天必须给足（sense legacy 的 day 预设 hemi=1.7）：太阳在窗外时室内
+       只有窗洞那一片被直射，其余全靠天光撑。给少了阴影区就黑成死灰、和照亮区
+       拉出硬对比 —— 这跟阴影边缘柔不柔是两件事。 */
     env: round(0.1 + 0.92 * dayK, 3),
     exposure: round(1 + 0.07 * (1 - dayK), 3),
-    hemi: { color: hemi, intensity: round(0.1 + 0.55 * dayK, 3) },
+    hemi: { color: hemi, intensity: round(0.1 + 1.55 * dayK, 3) },
+    /* 常驻冷色补光（sense 的 fill PointLight）：专门垫阴影区，白天也在。
+       夜里降到 0.45 而不归零 —— 月光下仍需要一点冷色底，否则阴影是纯黑。 */
+    fill: round(0.45 + 0.95 * dayK, 3),
     /* 窗光板：正午要亮到过曝（那是天空），日出日落必须压下去 ——
        否则辉光会把橙色直接烧成白色，看起来还是大中午。 */
     glow: {
@@ -153,7 +159,7 @@ const round = (v, n) => {
 /**
  * @param {object} opts
  * @param {import('3d-home-renderer').HomeRenderer} opts.renderer
- * @param {{sun:number, hemi:number, lamps:{slot:number, base:number}[]}} opts.slots
+ * @param {{sun:number, hemi:number, fill?:number, lamps:{slot:number, base:number}[]}} opts.slots
  * @param {{id:string, slot?:number}} [opts.glow] 假装是天空的那块自发光板
  * @param {number} [opts.hour] 初始时刻
  */
@@ -200,6 +206,11 @@ export function createMood({ renderer, slots, glow, hour = 16.2 }) {
     /* 场景里没声明半球光也能用：这条只是"天光的第二份补光"，缺了就不发 */
     if (slots.hemi >= 0) {
       slotPatches.push({ slot: slots.hemi, color: hex(s.hemi.color), intensity: s.hemi.intensity });
+    }
+    /* 常驻补光：从 lamps 里单拎出来一个槽，白天不关 —— 它补的是阴影区的亮度，
+       和"天黑自动亮的室内灯"是两件事。槽位由调用者指定，颜色走场景文件里的值。 */
+    if (slots.fill >= 0) {
+      slotPatches.push({ slot: slots.fill, intensity: s.fill });
     }
     for (const l of slots.lamps) {
       slotPatches.push({ slot: l.slot, intensity: round(l.base * s.lamp, 3) });

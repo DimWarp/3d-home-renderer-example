@@ -26,13 +26,27 @@ let specAtLoad = JSON.stringify(spec);
 
 /* ── 几何工具 ─────────────────────────────────────── */
 
-/** UV 直接以米为单位写进属性，IR 里 uvMeters=[1,1]：一块料多大就是多大 */
-function scaleUv(g, uvMeters) {
+/** UV 直接以米为单位写进属性，IR 里 uvMeters=[1,1]：一块料多大就是多大。
+ *  box 六个面的物理尺寸不同（地板顶面 8×4m、侧边 8×0.12m），必须**逐面**按真实尺寸
+ *  缩放 UV。统一乘 [8,4] 会把 0.12m 厚的侧边沿 V 拉成 4 个 UV 单位 —— 骨料被压扁
+ *  33 倍，低机位看到的就是横向长条。判面用 normal，不依赖顶点顺序。 */
+function scaleUv(g, d) {
   const uv = g.getAttribute('uv');
-  if (uv) {
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * uvMeters[0], uv.getY(i) * uvMeters[1]);
-    uv.needsUpdate = true;
+  if (!uv) return g;
+  if (g.type === 'BoxGeometry') {
+    const normal = g.getAttribute('normal');
+    /* BoxGeometry(w=d.w, h=d.d, d=d.h)：±X 面 u=z/v=y，±Y 面 u=x/v=z，±Z 面 u=x/v=y */
+    for (let i = 0; i < uv.count; i++) {
+      const nx = Math.abs(normal.getX(i)), ny = Math.abs(normal.getY(i));
+      const su = nx > 0.5 ? d.h : d.w;                       // ±X 用进深，其余用宽度
+      const sv = nx > 0.5 ? d.d : ny > 0.5 ? d.h : d.d;      // ±Y 用进深，其余用高度
+      uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
+    }
+  } else {
+    const m = d.uvMeters ?? [1, 1];
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * m[0], uv.getY(i) * m[1]);
   }
+  uv.needsUpdate = true;
   return g;
 }
 
@@ -42,7 +56,7 @@ function makeShape(d) {
   if (d.type === 'plane') g = new THREE.PlaneGeometry(d.w, d.h);
   else if (d.type === 'sphere') g = new THREE.SphereGeometry(d.r ?? 0.05, 20, 14);
   else g = new THREE.BoxGeometry(d.w, d.d, d.h);
-  return scaleUv(g, d.uvMeters ?? [1, 1]);
+  return scaleUv(g, d);
 }
 
 function boundsOf(g) {
@@ -561,13 +575,28 @@ async function buildFromSpec() {
   const nextAssets = {};
   for (const [id, d] of Object.entries(spec.shapes)) {
     const g = makeShape(d);
-    nextAssets[id] = { geometry: g, bounds: boundsOf(g), slots: 1, uvMeters: d.uvMeters ?? [1, 1] };
+    /* makeShape 里 scaleUv 已把 UV 乘到米（8×4 的地板 UV 就是 0~8 / 0~4），
+       所以 IR 的 uvMeters 必须是 [1,1] —— 库 shader 还会再乘一次 uvMeters，
+       照抄 spec 的 [8,4] 会变成 64×16 米，骨料/木纹在 x 方向多铺 4 倍被拉长。
+       spec.shapes[id].uvMeters 是"这块面多少米"，只用来生成几何，不是 IR 口径。 */
+    nextAssets[id] = { geometry: g, bounds: boundsOf(g), slots: 1, uvMeters: [1, 1] };
   }
 
   const texIds = makeTexIds();
+  /* 只加载**还有物件在用**的 GLB。删除物件时只删了 item，spec.glb 那条资产
+     定义还留着（可能被多个 item 共用，不能跟着删）；可用户随后把磁盘文件
+     删了 —— 旧版无条件加载所有条目，孤儿条目 404 后 Promise 挂掉，
+     HUD 永远停在"加载素材…"。孤儿不参与渲染，根本不需要加载。 */
+  const usedAssets = new Set(spec.items.map((p) => p.asset));
   for (const [id, d] of Object.entries(spec.glb)) {
+    if (!usedAssets.has(id)) continue;
     hud.textContent = `加载素材 ${d.file}…`;
-    nextAssets[id] = await loadGlb(d, texIds.texId);
+    try {
+      nextAssets[id] = await loadGlb(d, texIds.texId);
+    } catch (e) {
+      /* 在用的资产真的缺文件：把问题说清楚，让顶层 catch 显示错误，别再静默卡死 */
+      throw new Error(`素材 ${d.file} 加载失败（资产 ${id}）：${e.message}。请恢复该文件，或在场景里删掉使用它的物件。`);
+    }
   }
 
   /* 隔断门：一个物件三块子部件，走层级路径（和带动画 GLB 一模一样） */
@@ -749,9 +778,28 @@ async function buildFromSpec() {
 
 async function reloadScene() {
   hud.textContent = '装配场景…';
-  await buildFromSpec();
+  try {
+    await buildFromSpec();
+  } catch (e) {
+    /* 任何装配失败都要留下可见的现场 —— 不能让 HUD 停在「加载素材 …」。
+       调用者（删除/复制/导入）的 catch 负责回滚 spec，这里只负责"说清楚"。 */
+    showFatal(e);
+    throw e;
+  }
   onSceneReloaded?.();
   hud.textContent = '就绪';
+}
+
+/** 装配失败：HUD 必须说清楚是哪一步出错、怎么恢复。
+ *  以前顶层 `await reloadScene()` 没有 catch —— GLB 404 后 unhandled rejection，
+ *  HUD 就永远停在「加载素材 …」，用户只能刷新，刷新还是一样。 */
+function showFatal(err) {
+  const msg = err?.message ?? String(err);
+  hudBase = `场景装配失败：${msg}\n恢复方法：把报错的 GLB 放回 assets/ 对应路径，`;
+  hudBase += '或在场景 JSON 里删掉使用它的物件与该资产条目。';
+  hud.textContent = hudBase;
+  console.error('[showroom] 装配失败', err);
+  edStatus?.(`装配失败：${msg}`, 'err');
 }
 
 /* 降档演示：`?q=low` 打开一组"最省又最不伤观感"的参数。
@@ -778,7 +826,12 @@ controls.maxDistance = 28;
 controls.maxPolarAngle = Math.PI / 2 - 0.04;
 controls.update();
 renderer.setCamera(camera);
-renderer.setPipeline({ dofFocus: camera.position.distanceTo(controls.target) });
+/* AO 默认 2.6 会把墙角/接触处压得像黑洞，和 sense legacy（1.0）的柔和感差一大截。
+   这是示例的审美口径，不写进库的 DEFAULT_PIPELINE（那是全局默认，别的调用者不该被改）。 */
+renderer.setPipeline({ dofFocus: camera.position.distanceTo(controls.target), aoStrength: 1.2 });
+/* 阴影边缘保持 PCF：实测 VSM 半径 0.6~2 的收益（半影只有 1~2px）抵不过 light
+   bleeding（窗框上冒亮线）+ 每盏灯两遍模糊。sense 的柔和感主要来自抬天光/补光，
+   不是 PCFSoft 的边缘。需要 VSM 时 setQuality({shadowSoftness:1, shadowRadius}) 即可。 */
 controls.addEventListener('change', () => {
   renderer.setPipeline({ dofFocus: Math.max(0.5, camera.position.distanceTo(controls.target)) });
 });
@@ -986,6 +1039,13 @@ function updateSlotBox() {
 
 let selLocal = new THREE.Matrix4();   // 局部包围盒：中心平移
 let selGeoKey = '';
+
+/* 材质**大分类**的中文名：库的 `describe().baseCategory` 给类别（wood/stone/…），
+   这里只负责翻成界面文案。下拉显示成「木-蜜色橡木」——同一类挨在一起，
+   隔着几屏也能看出"这是木还是石"，不用去记每个 legacy 名字。 */
+const BASE_CATEGORY_NAMES = {
+  wood: '木', stone: '石', metal: '金属', fabric: '织物', paint: '涂料', transparent: '透明',
+};
 
 /* 内建材质的显示名（id 来自库的材质目录 = legacy 的材质目录）。
    名字不能撞：baseOptions 按名字去重，撞了后一项就从下拉里消失、显示成"无"。 */
@@ -1391,10 +1451,13 @@ function syncSpec() {
     }
 
     /* 动画只存引用和播放参数：clip key 是 GLB 里的下标，不是采样出来的矩阵。
-       状态从库读回；全默认（没播、都循环、speed=1、time=0）就不写，避免 diff 噪声。 */
+       状态从库读回；全默认（没播、都循环、speed=1）就不写，避免 diff 噪声。
+       **time 不落盘**：它是 mixer 的瞬时播放位置，每帧都在走，写进去会让连续两次
+       保存必然不一致（editor-check 的幂等断言就是这么抓到的）。重新装配时 clip 的
+       on/loop 才是意图，从哪儿开始播是运行时的事。 */
     const ast = animStatus.get(p.id);
     const dirty = ast && (ast.clips.some((c) => c.on || !c.loop)
-      || ast.speed !== 1 || ast.time > 0);
+      || ast.speed !== 1);
     /* 门的两条 clip 天生 loop=false，不能因此判成"用户改过"；
        而且开合状态本来就不落盘（重新装配即关门），所以门一律不写 animation。 */
     const isDoorItem = p.asset === 'door-asset';
@@ -1402,7 +1465,6 @@ function syncSpec() {
       p.animation = {
         clips: ast.clips.map((c) => ({ clip: c.clip, on: c.on, loop: c.loop })),
         ...(ast.speed !== 1 ? { speed: round4(ast.speed) } : {}),
-        ...(ast.time > 0 ? { time: round4(ast.time) } : {}),
       };
     } else {
       delete p.animation;
@@ -1590,7 +1652,34 @@ let seedCounter = 0;
 
 const deepClone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 
+/**
+ * 纹样层的现值（§8.8 的 `overlayTexture*`）。
+ *
+ * IR 里有两条通到同一层的路：产品级的 `overlay`（下拉 + 缩放 + 强度）和
+ * 工艺级的 `pattern`（cell / offset / jitter / seam / tint 全手写，老场景与
+ * patch 的 seam* 用的就是它）。面板只编辑产品级那一份，所以读值必须先看
+ * `overlay`、没有再按 `pattern` 反推 —— 否则自带板缝的地板（scenes 里只写了
+ * `pattern`）会显示"纹样：无"而画面明明有缝，看起来就像叠加层关不掉。
+ * 归一化里 `normalizeMaterial` 用的是同一条规则（`NormalizedMaterial.overlay`）。
+ */
+const overlayOf = (d) => {
+  if (d.overlay) return d.overlay;
+  if (!d.pattern) return null;
+  /* 格子 ÷ 出厂格子 = 相当于"缩放了几倍"。出厂表在库里（describe().overlayDefault），
+     页面不抄第二份，所以手调过 cell 的老材质也能显示成对的倍率。 */
+  const dl = caps.overlayDefault?.[d.pattern.kind];
+  const raw = dl && d.pattern.cell?.[0] > 0 ? d.pattern.cell[0] / dl.cell[0] : 1;
+  return {
+    texture: d.pattern.kind,
+    scale: Math.min(5, Math.max(0.1, Math.round(raw * 100) / 100)),
+    strength: Math.round((typeof d.patternAmount === 'number' ? d.patternAmount : 1) * 100),
+  };
+};
+
 const fillBaseDefaults = (entry) => {
+  /* 兜底基底没有程序化层（库对 base:'generic' 不注入任何 shader），
+     补一套 surface 只会让存盘的描述符里多一段永远不生效的数据 */
+  if (entry.base === 'generic') return;
   const bp = caps.baseParams[entry.base];
   if (!bp) return;
   const s = entry.desc.surface ?? (entry.desc.surface = {});
@@ -1638,16 +1727,28 @@ const applyParams = (item, i, params) => {
   renderer.patch([{ op: 'materialParams', id: item.id, slot: i, params }]);
 };
 
+/** 基底下拉里显示的名字：大分类做前缀（`木-蜜色橡木`）。
+ *  分类来自库的 `describe().baseCategory`（与参数面裁剪同一口径），页面不自己判。
+ *  拿不到分类时退回裸名 —— 老库 / 兜底基底不该让下拉变成空白项。 */
+const baseLabel = (name) => {
+  const label = BASE_NAMES[name] ?? name;
+  const cat = caps.baseCategory?.[name];
+  const prefix = cat ? BASE_CATEGORY_NAMES[cat] ?? cat : '';
+  return prefix ? `${prefix}-${label}` : label;
+};
+
 /** 基底下拉里可选的项（别名重复的中文名只留一个） */
 const baseOptions = () => {
   const seen = new Set();
   const out = [];
   for (const name of caps.bases) {
     if (!caps.baseParams[name]) continue;
-    const label = BASE_NAMES[name] ?? name;
-    if (seen.has(label)) continue;
-    seen.add(label);
-    out.push([name, label]);
+    /* 去重仍按**裸名**：两个 base 指向同一块料时（rug / shortpile）它们的分类也一样，
+       但按带前缀的串去重会让"名字相同、分类不同"的第三种情况悄悄漏掉一项 */
+    const key = BASE_NAMES[name] ?? name;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push([name, baseLabel(name)]);
   }
   return out;
 };
@@ -1663,7 +1764,7 @@ const slotSelectHtml = (item, asset, i, entry) => {
      自动落到第一项上 —— 看着像"材质丢了"，其实是下拉没有这个值。 */
   if (!opts.some(([v]) => v === current)) {
     const name = current.replace(/^base:/, '');
-    opts.unshift([current, BASE_NAMES[name] ?? name]);
+    opts.unshift([current, baseLabel(name)]);
   }
   return opts.map(([v, l]) => `<option value="${v}"${v === current ? ' selected' : ''}>${l}</option>`).join('');
 };
@@ -1825,9 +1926,9 @@ function renderSlotParams(item, asset, i) {
       case 'unevennessScale': return d.unevenness?.scale ?? p.def;
       case 'unevennessRotation': return d.unevenness?.rotation ?? p.def;
       case 'unevennessAmount': return d.unevenness?.amount ?? p.def;
-      case 'overlayTexture': return d.overlay?.texture ?? p.def;
-      case 'overlayScale': return d.overlay?.scale ?? p.def;
-      case 'overlayStrength': return d.overlay?.strength ?? p.def;
+      case 'overlayTexture': return overlayOf(d)?.texture ?? p.def;
+      case 'overlayScale': return overlayOf(d)?.scale ?? p.def;
+      case 'overlayStrength': return overlayOf(d)?.strength ?? p.def;
       case 'clearcoat': return pbr.clearcoat ?? p.def;
       case 'clearcoatRoughness': return pbr.clearcoatRoughness ?? p.def;
       case 'transmission': return pbr.transmission ?? p.def;
@@ -1857,9 +1958,31 @@ function renderSlotParams(item, asset, i) {
       case 'unevennessScale': d.unevenness = { ...(d.unevenness ?? {}), scale: v }; break;
       case 'unevennessRotation': d.unevenness = { ...(d.unevenness ?? {}), rotation: v }; break;
       case 'unevennessAmount': d.unevenness = { ...(d.unevenness ?? {}), amount: v }; break;
-      case 'overlayTexture': d.overlay = { ...(d.overlay ?? { scale: 1, strength: 100 }), texture: v }; break;
-      case 'overlayScale': d.overlay = { ...(d.overlay ?? { texture: 'none', strength: 100 }), scale: v }; break;
-      case 'overlayStrength': d.overlay = { ...(d.overlay ?? { texture: 'none', scale: 1 }), strength: v }; break;
+      /* 纹样层：写的是产品级 `overlay`，并把老字段 `pattern` 摘掉 ——
+         一次只留一个真相，否则"存盘 → 重开"会看到两套参数打架（overlay 赢，
+         但 JSON 里多出一段谁也看不懂的 pattern）。kind 从现值继承，
+         这样只调缩放/强度时不会把纹样悄悄换成"无"。 */
+      case 'overlayTexture': {
+        const prev = overlayOf(d);
+        d.overlay = { texture: v, scale: prev?.scale ?? 1, strength: prev?.strength ?? 100 };
+        delete d.pattern;
+        delete d.patternAmount;
+        break;
+      }
+      case 'overlayScale': {
+        const prev = overlayOf(d);
+        d.overlay = { texture: prev?.texture ?? 'none', scale: v, strength: prev?.strength ?? 100 };
+        delete d.pattern;
+        delete d.patternAmount;
+        break;
+      }
+      case 'overlayStrength': {
+        const prev = overlayOf(d);
+        d.overlay = { texture: prev?.texture ?? 'none', scale: prev?.scale ?? 1, strength: v };
+        delete d.pattern;
+        delete d.patternAmount;
+        break;
+      }
       case 'clearcoat': pbr.clearcoat = v; break;
       case 'clearcoatRoughness': pbr.clearcoatRoughness = v; break;
       case 'transmission': pbr.transmission = v; break;
@@ -2673,6 +2796,16 @@ function deleteSelected() {
   /* 具名槽材质 `<item>-s<n>` 只属于这一件；别的具名材质和资产定义都留着 */
   spec.materials = Object.fromEntries(Object.entries(spec.materials ?? {})
     .filter(([k]) => !k.startsWith(`${id}-s`)));
+  /* GLB 资产可能被多个物件共用：只有最后一个引用也没了，才删资产定义。
+     注意这里只动场景 JSON 的引用，不删磁盘文件 —— 文件归用户管。
+     不清的话，用户把文件删了之后下次刷新就会被孤儿条目 404 卡住。 */
+  const removedAsset = removed.asset;
+  const prevGlb = spec.glb[removedAsset];
+  let orphanGlb = null;
+  if (prevGlb && !spec.items.some((p) => p.asset === removedAsset)) {
+    orphanGlb = prevGlb;
+    delete spec.glb[removedAsset];
+  }
   slotEdits.clear();
   wholeInfo.delete(id);
   wholeEdited.delete(id);
@@ -2688,10 +2821,14 @@ function deleteSelected() {
   sceneMutating = true;
   setSelected(null);
   reloadScene().then(() => {
-    edStatus(`已删除 ${label}（保存场景后落盘）`, 'ok');
+    const suffix = orphanGlb
+      ? ` · 资产「${removedAsset}」已无引用，场景里也清掉了；磁盘文件可按需手动删除`
+      : '';
+    edStatus(`已删除 ${label}（保存场景后落盘）${suffix}`, orphanGlb ? 'warn' : 'ok');
   }).catch((e) => {
     spec.items.splice(Math.min(idx, spec.items.length), 0, removed);
     spec.materials = prevMaterials;
+    if (orphanGlb) spec.glb[removedAsset] = orphanGlb;
     edStatus(`删除失败：${e.message}`, 'err');
   }).finally(() => { sceneMutating = false; });
 }
@@ -3202,14 +3339,20 @@ document.getElementById('copyView')?.addEventListener('click', async () => {
   const slots = spec.lights.slots;
   const sun = slots.findIndex((s) => s.type === 'sun');
   const hemi = slots.findIndex((s) => s.type === 'hemi');
+  /* 常驻冷色补光槽：场景里第一个"色温偏冷 + 照射距离远"的 point 就是它
+     （sense legacy 的 fill：#c2d2ff / distance 20 / decay 2）。它白天不关，
+     负责抬阴影区；其余 point 是天黑才亮的暖色室内灯。 */
+  const fill = slots.findIndex((s, i) => i !== sun && s.type === 'point'
+    && (s.distance ?? 0) >= 10);
   if (sun >= 0) {
     mood = createMood({
       renderer,
       slots: {
         sun,
         hemi,
+        fill,
         lamps: slots.flatMap((s, slot) => (
-          slot === sun || s.type === 'hemi' ? [] : [{ slot, base: s.intensity ?? 0 }]
+          slot === sun || slot === fill || s.type === 'hemi' ? [] : [{ slot, base: s.intensity ?? 0 }]
         )),
       },
       /* 窗光板是"假天空"：夜里要跟着变深蓝，否则太阳落山了窗还白得晃眼 */
@@ -3219,7 +3362,7 @@ document.getElementById('copyView')?.addEventListener('click', async () => {
   }
 }
 
-await reloadScene();
+await reloadScene().catch(showFatal);
 requestAnimationFrame(loop);
 
 window.__dbg = {
