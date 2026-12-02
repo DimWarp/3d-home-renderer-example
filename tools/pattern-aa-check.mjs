@@ -88,7 +88,8 @@ try {
     document.querySelectorAll('#ui,#panel,#card,#mood,#hud,#copyView')
       .forEach((e) => { e.style.display = 'none'; });
     /* 地毯盖住大半地板，而且它自己的贴图也在走样，干扰判断 */
-    d.renderer.patch([{ op: 'visible', id: 'rug-2', visible: false }]);
+    /* 地毯盖住大半地板，而且它自己的贴图也在走样 —— 不藏掉，基线的 p99 会被它抬到 4 */
+    d.renderer.patch([{ op: 'visible', id: 'rug', visible: false }]);
     d.setQuality({ dpr: 1, dprCap: 1 });
   });
   await sleep(900);

@@ -38,6 +38,25 @@ const meanDiff = (a, b) => {
   return sum / n;
 };
 
+/** 只在**缝**上比（两张图里任一像素明显暗于中位数的那些点）：
+ *  板长变了缝会整体挪位 → 每个缝像素都差很多；只是花纹放大/缩小时缝纹丝不动 → 差很小。
+ *  全图平均会被"缝只占百分之几"稀释，所以这条单独算。 */
+const seamMaskDiff = (a, b, cut = 12) => {
+  const A = PNG.sync.read(fs.readFileSync(a));
+  const B = PNG.sync.read(fs.readFileSync(b));
+  const lum = (P, i) => 0.2126 * P.data[i] + 0.7152 * P.data[i + 1] + 0.0722 * P.data[i + 2];
+  const all = [];
+  for (let i = 0; i < A.data.length; i += 4) all.push(lum(A, i));
+  all.sort((x, y) => x - y);
+  const med = all[Math.floor(all.length / 2)];
+  let sum = 0, n = 0;
+  for (let i = 0; i < A.data.length; i += 4) {
+    if (lum(A, i) > med - cut && lum(B, i) > med - cut) continue;
+    for (let c = 0; c < 3; c++) { sum += Math.abs(A.data[i + c] - B.data[i + c]); n++; }
+  }
+  return sum / Math.max(n, 1);
+};
+
 /** 选中某件、选中它的 0 号槽，返回卡片里的控件 */
 const openSlot = async (page, id) => {
   await page.evaluate((itemId) => window.__dbg.select(itemId), id);
@@ -58,6 +77,28 @@ const hasNode = (handle) => handle.evaluate((el) => el !== null);
 
 const readOverlay = (page, selectHandle) => page.evaluate((sel) => (sel ? sel.value : null), selectHandle);
 
+/** 一行勾选项（没有这一行时返回 null） */
+const checkRow = (page, label) => page.evaluate((t) => {
+  const row = [...document.querySelectorAll('#card #slotParams .prow')]
+    .find((r) => r.querySelector('span')?.textContent === t);
+  if (!row) return null;
+  return {
+    checked: row.querySelector('input[type=checkbox]')?.checked ?? null,
+    isRange: !!row.querySelector('input[type=range]'),
+  };
+}, label);
+
+const setCheck = async (page, label, on) => {
+  await page.evaluate(([t, v]) => {
+    const row = [...document.querySelectorAll('#card #slotParams .prow')]
+      .find((r) => r.querySelector('span')?.textContent === t);
+    const inp = row.querySelector('input[type=checkbox]');
+    inp.checked = v;
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+  }, [label, on]);
+  await sleep(600);
+};
+
 const handleOf = (page, meshName) => page.evaluate((name) => {
   const meshes = [];
   window.__dbg.actors.parent.traverse((o) => { if (o.isMesh) meshes.push(o); });
@@ -70,8 +111,14 @@ const handleOf = (page, meshName) => page.evaluate((name) => {
     cell: [u.uPatCell.value.x, u.uPatCell.value.y],
     seam: u.uPatP.value.z,
     depth: u.uPatP.value.w,
+    offset: u.uPatP.value.x,
+    jitter: u.uPatP.value.y,
+    rows: u.uPatRows.value,
     tint: u.uPatTint.value,
     color: u.uPatColor.value.getHexString(),
+    rot: u.uPatRot.value,
+    mirror: u.uPatMir.value,
+    rot4: u.uPatRot4.value,
     overlay: h.overlay,
     patternReady: h.patternReady,
   };
@@ -99,7 +146,7 @@ try {
       .find((r) => r.querySelector('span')?.textContent === '纹样强度');
     return label?.querySelector('.val')?.textContent ?? null;
   });
-  assert.equal(strength, '100', `刚加载时纹样强度显示 ${strength}`);
+  assert.equal(strength, '100%', `刚加载时纹样强度显示 ${strength}`);
 
   const before = await handleOf(page, 'floor');
   assert.equal(before.amt, 1, '地板加载后纹样强度应该是 100%');
@@ -153,7 +200,7 @@ try {
   const wallDiff = meanDiff('.cache/overlay-wall-off.png', '.cache/overlay-wall-on.png');
   assert.ok(wallDiff > 0.2, `墙上加了板条画面几乎没变（${wallDiff.toFixed(3)}）`);
 
-  /* 换一种纹样 + 缩放：格子与缝宽一起动 */
+  /* 换一种纹样：格子回到该种类的出厂值；姿态开关必须默认全关 */
   await page.evaluate((sel) => {
     sel.value = 'tile';
     sel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -162,24 +209,139 @@ try {
   const tile = await handleOf(page, 'wall-back-l');
   assert.equal(tile.kind, 1);
   assert.deepEqual(tile.cell, [0.6, 0.6]);
-  const scaleRow = await page.evaluate(() => {
+  assert.deepEqual([tile.rot, tile.mirror, tile.rot4], [0, 0, 0], '姿态开关默认应该全关');
+
+  /* 「纹样缩放」已删除（格子按米直接给）；原位换成「旋转 90°」勾选 */
+  const hasScaleRow = await page.evaluate(() =>
+    [...document.querySelectorAll('#card #slotParams .prow')]
+      .some((r) => r.querySelector('span')?.textContent === '纹样缩放'));
+  assert.equal(hasScaleRow, false, '纹样缩放应该已经删掉（固定 1.0）');
+  const rotateRow = await checkRow(page, '旋转 90°');
+  assert.ok(rotateRow, '纹样面板里没有「旋转 90°」勾选项');
+  assert.equal(rotateRow.isRange, false, '旋转 90° 应该是勾选，不是滑杆');
+  assert.equal(rotateRow.checked, false, '旋转 90° 默认不该勾上');
+
+  await setCheck(page, '旋转 90°', true);
+  const rotated = await handleOf(page, 'wall-back-l');
+  assert.equal(rotated.rot, 1, '勾了旋转 90° 但 uniform 没变');
+  assert.deepEqual(rotated.cell, [0.6, 0.6], '旋转不该改格子');
+
+  /* 方砖有「随机镜像 / 随机旋转」两项，板条只有镜像（窄条转 90° 会变形） */
+  assert.ok(await checkRow(page, '随机镜像'), '方砖缺「随机镜像」');
+  assert.ok(await checkRow(page, '随机旋转'), '方砖缺「随机旋转」');
+  assert.equal((await checkRow(page, '随机镜像')).checked, false, '随机镜像默认不该勾上');
+  assert.equal((await checkRow(page, '随机旋转')).checked, false, '随机旋转默认不该勾上');
+  await setCheck(page, '随机镜像', true);
+  await setCheck(page, '随机旋转', true);
+  const posed = await handleOf(page, 'wall-back-l');
+  assert.deepEqual([posed.rot, posed.mirror, posed.rot4], [1, 1, 1], '镜像/随机转向没落到 uniform');
+  await setCheck(page, '旋转 90°', false);
+
+  /* ── 2.5 逐项参数（legacy 面板的「纹 · xx」）：每一项都能单独改、都真的落到画面上 ── */
+  const rowOf = (label) => page.evaluate((t) => {
     const row = [...document.querySelectorAll('#card #slotParams .prow')]
-      .find((r) => r.querySelector('span')?.textContent === '纹样缩放');
-    return !!row?.querySelector('input[type=range]');
+      .find((r) => r.querySelector('span')?.textContent === t);
+    if (!row) return null;
+    return {
+      label: row.querySelector('span')?.textContent,
+      value: row.querySelector('input[type=range]')?.value ?? row.querySelector('select')?.value,
+      text: row.querySelector('.val')?.textContent ?? null,
+      dim: row.style.opacity === '0.35',
+    };
+  }, label);
+  const drag = async (label, v) => {
+    await page.evaluate(([t, val]) => {
+      const row = [...document.querySelectorAll('#card #slotParams .prow')]
+        .find((r) => r.querySelector('span')?.textContent === t);
+      const inp = row.querySelector('input[type=range]');
+      inp.value = String(val);
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+    }, [label, v]);
+    await sleep(600);
+  };
+
+  /* 换回板条（换种类 = 回到该种类的出厂参数） */
+  await page.evaluate((sel) => {
+    sel.value = 'plank';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  }, wallSel);
+  await sleep(600);
+  for (const label of ['板长', '板宽', '缝宽', '缝深', '缝色', '每块色差', '错位方式']) {
+    assert.ok(await rowOf(label), `板条的参数面缺少「${label}」这一行`);
+  }
+  assert.equal((await rowOf('缝宽')).text, '5.5 mm', '缝宽读数没按毫米显示（0.01 m 会被读成 10mm）');
+  assert.equal((await rowOf('板宽')).text, '40 cm', '板宽读数没按厘米显示');
+  /* 随机错缝时"行数/距离"不起作用，要置灰 —— 能拖但没反应比灰掉更像坏了 */
+  assert.equal((await rowOf('错位行数')).dim, true, '随机错缝下"错位行数"应该置灰');
+
+  await page.screenshot({ path: '.cache/overlay-param-before.png' });
+  await drag('缝宽', 0.02);
+  const wide = await handleOf(page, 'wall-back-l');
+  assert.equal(Number(wide.seam.toFixed(3)), 0.02, '拖"缝宽"没写进 uniform');
+  assert.deepEqual(wide.cell, [1.9, 0.4], '只拖缝宽，板长/板宽被重置了');
+  await page.screenshot({ path: '.cache/overlay-param-seam.png' });
+  const seamDiff = meanDiff('.cache/overlay-param-before.png', '.cache/overlay-param-seam.png');
+  /* 缝宽是**几何**改动（只改缝和缝边倒角），不像换颜色那样整片变；
+     这个机位下 5.5mm→20mm 的均值差约 0.15~0.2，噪声在 0.05 以内。 */
+  assert.ok(seamDiff > 0.1, `把缝从 5.5mm 拖到 20mm，画面几乎没变（${seamDiff.toFixed(3)}）`);
+
+  await drag('板宽', 0.12);
+  const narrow = await handleOf(page, 'wall-back-l');
+  assert.deepEqual(narrow.cell, [1.9, 0.12], '板宽没写进格子');
+  assert.equal(Number(narrow.seam.toFixed(3)), 0.02, '只拖板宽，缝宽被重置了');
+  await page.screenshot({ path: '.cache/overlay-param-width.png' });
+  const widthDiff = meanDiff('.cache/overlay-param-seam.png', '.cache/overlay-param-width.png');
+  assert.ok(widthDiff > 0.1, `板宽从 40cm 拖到 12cm，画面几乎没变（${widthDiff.toFixed(3)}）`);
+
+  /* 换成"规则"错缝：行数/距离解禁，$rows 落到 uniform */
+  await page.evaluate(async () => {
+    const sel = [...document.querySelectorAll('#card #slotParams select')]
+      .find((s) => [...s.options].some((o) => o.value === 'rows'));
+    sel.value = 'rows';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 500));
   });
-  assert.ok(scaleRow, '纹样缩放的滑杆不见了');
-  await page.evaluate(() => {
-    const row = [...document.querySelectorAll('#card #slotParams .prow')]
-      .find((r) => r.querySelector('span')?.textContent === '纹样缩放');
-    const r = row.querySelector('input[type=range]');
-    r.value = '2';
-    r.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await sleep(500);
-  const scaled = await handleOf(page, 'wall-back-l');
-  assert.deepEqual(scaled.cell, [1.2, 1.2], '缩放 2 倍后格子没跟着变大');
-  assert.equal(Number(scaled.seam.toFixed(4)), 0.012, '格子放大了，缝宽却没跟着走');
-  assert.equal(scaled.amt, 1, '缩放不该改强度');
+  await sleep(400);
+  assert.equal((await rowOf('错位行数')).dim, false, '切到规则错缝后"错位行数"应该可以拖');
+  await drag('错位行数', 4);
+  await drag('错位距离', 1);
+  const rowsMode = await handleOf(page, 'wall-back-l');
+  assert.equal(rowsMode.rows, 4, '错位行数没写进 uniform');
+  assert.equal(rowsMode.jitter, 0, '规则错缝不该留随机幅度');
+  assert.equal(rowsMode.offset, 1, '错位距离没写进 uniform');
+
+  /* 换到方砖：参数面换成"砖边"，错缝那三行消失 */
+  await page.evaluate((sel) => {
+    sel.value = 'tile';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  }, wallSel);
+  await sleep(600);
+  assert.ok(await rowOf('砖边'), '方砖的参数面缺少「砖边」');
+  assert.equal(await rowOf('板长'), null, '方砖不该出现「板长」');
+  assert.equal(await rowOf('错位方式'), null, '方砖不该出现错缝参数（齐缝铺）');
+  assert.deepEqual((await handleOf(page, 'wall-back-l')).cell, [0.6, 0.6], '换方砖后格子没回到砖边');
+
+  /* ── 2.7 随机镜像真的动了基底纹理 ──────────────────────────────────
+     墙面是素色涂料，镜像了也看不出来；地板是橡木，木纹有方向 ——
+     开镜像前后必须看得出（这条才是"镜像只不过是个勾选框"的反证）。 */
+  await openSlot(page, 'floor');
+  const floorSel2 = await overlaySelect(page);
+  await page.evaluate((sel) => {
+    sel.value = 'plank';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  }, floorSel2);
+  await page.evaluate(() => window.__dbg.setView({ cam: { pos: [0.6, 1.0, 1.4], target: [-1.2, 0.1, -0.6], fov: 40 } }));
+  await sleep(900);
+  assert.equal(await checkRow(page, '随机旋转'), null, '板条不该出现随机旋转（窄条转 90° 会变形）');
+  const floorMir0 = await handleOf(page, 'floor');
+  assert.equal(floorMir0.mirror, 0, '刚换成板条时镜像应该关着');
+  await page.screenshot({ path: '.cache/overlay-mirror-off.png' });
+  await setCheck(page, '随机镜像', true);
+  const floorMir1 = await handleOf(page, 'floor');
+  assert.equal(floorMir1.mirror, 1, '地板开随机镜像没落到 uniform');
+  await page.screenshot({ path: '.cache/overlay-mirror-on.png' });
+  const mirrorDiff = meanDiff('.cache/overlay-mirror-off.png', '.cache/overlay-mirror-on.png');
+  assert.ok(mirrorDiff > 0.2, `开了随机镜像，木纹几乎没变（${mirrorDiff.toFixed(3)}）—— 镜像只写了 uniform？`);
 
   /* ── 3. 无基底材质（窗框 metal-dark）：不露纹样，写了也给告警 ── */
   await openSlot(page, 'win-frame-l');
@@ -191,9 +353,42 @@ try {
   assert.ok(genericWarn.some((w) => /overlayTexture/.test(w.message)),
     `无基底材质上写纹样应该告警，实际 ${JSON.stringify(genericWarn)}`);
 
+  /* ── 4. 「贴图缩放」只放大花纹，不动拼缝 ──────────────────────────
+     以前基底与纹样共用一条 uv：拖缩放时板缝跟着一起放大/缩小（1.9m 的板变成 3.8m），
+     看着像换了一种铺法。现在纹样走不含缩放的 vUvP（顶点里两条 uv）。
+     用平色涂料做基底 —— 画面里唯一的空间结构就是缝，"缝有没有跟着动"最干净：
+     缩放前后只该有细微的颗粒变化；对照组把板长 1.9→1.0，缝必须整体挪位。 */
+  await page.evaluate(() => window.__dbg.renderer.patch([{
+    op: 'materials', id: 'floor', slots: [{
+      base: 'paint',
+      surface: { size: [1.4, 1.4], colors: ['#d8d2c8', '#d8d2c8', '#d8d2c8'], params: [0.35, 1, 0.3, 0.94], seed: 7 },
+      bump: { amount: 0 },
+      overlay: { texture: 'plank', strength: 100 },
+      pbr: { color: '#ffffff', roughness: 1 },
+    }],
+  }]));
+  const setTex = (params) => page.evaluate((p) => window.__dbg.renderer.patch([
+    { op: 'materialParams', id: 'floor', slot: 0, params: p }]), params);
+  await setTex({ textureScale: 1, overlaySeam: 0.02, overlayDepth: 1 });
+  await sleep(900);
+  await page.screenshot({ path: '.cache/overlay-ts-1.png' });
+  await setTex({ textureScale: 2 });
+  await sleep(900);
+  await page.screenshot({ path: '.cache/overlay-ts-2.png' });
+  await setTex({ textureScale: 1, overlayLength: 1.0 });
+  await sleep(900);
+  await page.screenshot({ path: '.cache/overlay-ts-len.png' });
+  const tsDiff = seamMaskDiff('.cache/overlay-ts-1.png', '.cache/overlay-ts-2.png');
+  const lenDiff = seamMaskDiff('.cache/overlay-ts-1.png', '.cache/overlay-ts-len.png');
+  assert.ok(lenDiff > 1.2, `对照组（板长 1.9→1.0）缝几乎没动（${lenDiff.toFixed(2)}）—— 这条验收失去意义`);
+  assert.ok(tsDiff < lenDiff * 0.3,
+    `贴图缩放把板缝一起放大了（缝上差 ${tsDiff.toFixed(2)}，对照组 ${lenDiff.toFixed(2)}）`);
+
   assert.deepEqual(errors, [], `页面错误：${errors.join('; ')}`);
   console.log(`[overlay] ok  地板 ${floorDiff.toFixed(2)} · 墙 ${wallDiff.toFixed(2)} · `
-    + `初始 ${initial}/100% · 缩放 ${scaled.cell.join('×')}m 缝 ${scaled.seam.toFixed(3)}m`);
+    + `初始 ${initial}/100% · 姿态 转${posed.rot}/镜${posed.mirror}/转4 ${posed.rot4} · `
+    + `镜像 ${mirrorDiff.toFixed(2)} · 逐项 缝 ${seamDiff.toFixed(2)}/板宽 ${widthDiff.toFixed(2)} · `
+    + `贴图缩放 ${tsDiff.toFixed(2)}（板长对照 ${lenDiff.toFixed(2)}）`);
 } finally {
   await browser.close();
 }

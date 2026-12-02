@@ -129,10 +129,6 @@
         ],
         "seed": 276
       },
-      "bump": {
-        "scale": 85,
-        "amount": 0.12
-      },
       "pbr": {
         "color": "#ffffff",
         "roughness": 1

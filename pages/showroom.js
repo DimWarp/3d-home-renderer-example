@@ -1655,25 +1655,52 @@ const deepClone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 /**
  * 纹样层的现值（§8.8 的 `overlayTexture*`）。
  *
- * IR 里有两条通到同一层的路：产品级的 `overlay`（下拉 + 缩放 + 强度）和
- * 工艺级的 `pattern`（cell / offset / jitter / seam / tint 全手写，老场景与
+ * IR 里有两条通到同一层的路：产品级的 `overlay`（下拉 + 强度 + 逐项工艺量）
+ * 和工艺级的 `pattern`（cell / offset / jitter / seam / tint 全手写，老场景与
  * patch 的 seam* 用的就是它）。面板只编辑产品级那一份，所以读值必须先看
  * `overlay`、没有再按 `pattern` 反推 —— 否则自带板缝的地板（scenes 里只写了
  * `pattern`）会显示"纹样：无"而画面明明有缝，看起来就像叠加层关不掉。
  * 归一化里 `normalizeMaterial` 用的是同一条规则（`NormalizedMaterial.overlay`）。
  */
 const overlayOf = (d) => {
-  if (d.overlay) return d.overlay;
-  if (!d.pattern) return null;
-  /* 格子 ÷ 出厂格子 = 相当于"缩放了几倍"。出厂表在库里（describe().overlayDefault），
-     页面不抄第二份，所以手调过 cell 的老材质也能显示成对的倍率。 */
-  const dl = caps.overlayDefault?.[d.pattern.kind];
-  const raw = dl && d.pattern.cell?.[0] > 0 ? d.pattern.cell[0] / dl.cell[0] : 1;
-  return {
-    texture: d.pattern.kind,
-    scale: Math.min(5, Math.max(0.1, Math.round(raw * 100) / 100)),
-    strength: Math.round((typeof d.patternAmount === 'number' ? d.patternAmount : 1) * 100),
-  };
+  if (!d.overlay && !d.pattern) return null;
+  /* 产品级字段优先；只有工艺级 `pattern` 的老数据按它反推（含逐项值）——
+     反推出来的数和画面里那条缝是同一份，面板拖一下不会跳。 */
+  let o;
+  if (d.overlay) {
+    o = { ...d.overlay };
+  } else {
+    const pt = d.pattern;
+    o = {
+      texture: pt.kind,
+      strength: Math.round((typeof d.patternAmount === 'number' ? d.patternAmount : 1) * 100),
+      seam: pt.seam,
+      depth: pt.depth,
+      tint: pt.tint,
+      color: pt.color,
+      stagger: pt.jitter > 0 ? 'random' : 'rows',
+      rows: pt.rows,
+      /* 姿态开关只在打开时写：JSON 里不该留一堆没意义的 "rotate": false */
+      ...(pt.rotate === true ? { rotate: true } : {}),
+      ...(pt.mirror === true ? { mirror: true } : {}),
+      ...(pt.rotate4 === true ? { rotate4: true } : {}),
+    };
+    /* 随机错缝时 offset 不参与画面（写的是 0 也没意义），别把它当成"错位距离"——
+       面板显示 0 会让人以为"切到规则就没有错位"，其实该看的是出厂值 1 个板长。 */
+    if (!(pt.jitter > 0)) o.dist = pt.offset;
+    /* 条纹的"格子"只有条带宽一个维度，别把它写成板宽 */
+    if (pt.kind === 'stripe') o.band = pt.cell?.[1];
+    else { o.length = pt.cell?.[0]; o.width = pt.cell?.[1]; }
+  }
+  return o;
+};
+
+/** 写产品级 `overlay`：只改这一项，其它原样带上；`pattern` 摘掉（一次只留一个真相） */
+const putOverlay = (d, patchObj) => {
+  const cur = overlayOf(d) ?? { texture: 'none', strength: 100 };
+  d.overlay = { ...cur, ...patchObj };
+  delete d.pattern;
+  delete d.patternAmount;
 };
 
 const fillBaseDefaults = (entry) => {
@@ -1687,7 +1714,10 @@ const fillBaseDefaults = (entry) => {
   if (!s.colors?.length) s.colors = [...bp.colors];
   if (!s.params?.length) s.params = [...bp.params];
   if (typeof s.seed !== 'number') s.seed = 7;
-  if (!entry.desc.bump) entry.desc.bump = { scale: 28, amount: 1 };
+  /* 整体凹凸**不在这里补值**：缺省由库按基底类别给（木 = scene 那套拉长的丝状噪声，
+     石/金属/涂料 = 同一套等向砂粒，织物没有这一层）。页面以前一律写
+     `{ scale: 28, amount: 1 }`，等于所有材质都被按"最重的一档"做了一遍 ——
+     这就是"不管换什么材质，整体凹凸都是一套、而且很脏"的来源。 */
 };
 
 const slotEntry = (item, asset, i) => {
@@ -1790,7 +1820,8 @@ const onSlotChange = (item, asset, i, select) => {
           params: [...(bp?.params ?? [0])],
           seed: 7 + i * 13 + (seedCounter++ % 89),
         },
-        bump: { scale: 28, amount: 1 },
+        /* bump 不写：让库按基底类别取预设（见 fillBaseDefaults 的注释）。
+           面板上的「整体凹凸」三根滑杆是**倍率**，1 = 该类别出厂值。 */
       },
     };
   }
@@ -1806,19 +1837,41 @@ const onSlotChange = (item, asset, i, select) => {
 
 const pr = (label, html) => `<div class="prow"><span>${label}</span>${html}</div>`;
 
-const rangeRow = (label, raw, min, max, step, onInput) => {
+const rangeRow = (label, raw, min, max, step, onInput, fmt = fmtNum) => {
   const value = typeof raw === 'number' && Number.isFinite(raw) ? raw : min;
   const el = document.createElement('div');
   el.className = 'prow';
   el.innerHTML = `<span>${label}</span><input type="range" min="${min}" max="${max}" `
-    + `step="${step}" value="${value}"><span class="val">${fmtNum(value)}</span>`;
+    + `step="${step}" value="${value}"><span class="val">${fmt(value)}</span>`;
   const range = el.querySelector('input');
   const val = el.querySelector('.val');
   range.addEventListener('input', () => {
-    val.textContent = fmtNum(Number(range.value));
+    val.textContent = fmt(Number(range.value));
     onInput(Number(range.value));
   });
   return el;
+};
+
+/**
+ * 米制滑杆的读数：**按步长换单位**。
+ * 缝宽 5.5mm 用"0.01 m"显示等于骗人（看着像 10mm），而板宽 0.4m 用"400.0 mm"
+ * 又太长。规则和 legacy 一样：步长 ≥1cm 用米、<1mm 用毫米、中间用厘米 ——
+ * 数字永远停在 3 位有效量级内，滑杆拖一格读数就变一位。
+ */
+const trimNum = (v, digits) => {
+  const s2 = v.toFixed(digits);
+  return s2.includes('.') ? s2.replace(/\.?0+$/, '') : s2;
+};
+const fmtMeters = (unit, step) => (v) => {
+  if (unit === 'm') {
+    /* 整数就不带小数位：40 cm 比 40.0 cm 短，读数列不会折行 */
+    if (step >= 0.01) return `${trimNum(v, 2)} m`;
+    if (step <= 0.001) return `${trimNum(v * 1000, 1)} mm`;
+    return `${trimNum(v * 100, 1)} cm`;
+  }
+  if (unit === '%') return `${trimNum(v, 0)}%`;
+  if (unit) return `${fmtNum(v)} ${unit}`;
+  return fmtNum(v);
 };
 
 function renderSlotParams(item, asset, i) {
@@ -1910,10 +1963,27 @@ function renderSlotParams(item, asset, i) {
    *
    * 读值顺序：descriptor 里写过的 → schema 的 def（基底的出厂值）。
    * 写值一次做两件事：更新 descriptor（保存场景要用）+ patch（画面立刻变）。 */
-  const schema = caps.materialParams[entry.base] ?? [];
   const d = entry.desc;
+  /* 纹样层的逐项参数按**当前种类**插在"纹样强度"后面（库的 describe().overlayParams）。
+     全塞一张表的话，方砖上会挂着"板长/错缝行数"，拖了没反应 —— 和控件坏了长得一样。 */
+  const ovCfg = overlayOf(d);
+  const ovKind = ovCfg && ovCfg.texture !== 'none' ? ovCfg.texture : null;
+  const schema = [...(caps.materialParams[entry.base] ?? [])];
+  if (ovKind && caps.overlayParams?.[ovKind]) {
+    const at = schema.findIndex((p) => p.ir === 'overlayStrength');
+    schema.splice(at >= 0 ? at + 1 : schema.length, 0, ...caps.overlayParams[ovKind]);
+  }
+  /* schema 的 ir → overlay 里的字段名 */
+  const OVERLAY_FIELD = {
+    overlaySeam: 'seam', overlayDepth: 'depth', overlayTint: 'tint', overlayColor: 'color',
+    overlayLength: 'length', overlayWidth: 'width', overlayBand: 'band',
+    overlayStagger: 'stagger', overlayRows: 'rows', overlayDist: 'dist',
+    overlayRotate: 'rotate', overlayMirror: 'mirror', overlayRotate4: 'rotate4',
+  };
   const pbr = d.pbr ?? (d.pbr = {});
   const cur = (p) => {
+    const f = OVERLAY_FIELD[p.ir];
+    if (f) return ovCfg?.[f] ?? p.def;
     switch (p.ir) {
       case 'color': return pbr.color ?? p.def;
       case 'roughness': return pbr.roughness ?? p.def;
@@ -1924,10 +1994,9 @@ function renderSlotParams(item, asset, i) {
       case 'textureRotation': return pbr.textureRotation ?? p.def;
       case 'normalScale': return pbr.normal?.scale ?? p.def;
       case 'unevennessScale': return d.unevenness?.scale ?? p.def;
-      case 'unevennessRotation': return d.unevenness?.rotation ?? p.def;
+      case 'unevennessRotate90': return d.unevenness?.rotate90 ?? p.def;
       case 'unevennessAmount': return d.unevenness?.amount ?? p.def;
       case 'overlayTexture': return overlayOf(d)?.texture ?? p.def;
-      case 'overlayScale': return overlayOf(d)?.scale ?? p.def;
       case 'overlayStrength': return overlayOf(d)?.strength ?? p.def;
       case 'clearcoat': return pbr.clearcoat ?? p.def;
       case 'clearcoatRoughness': return pbr.clearcoatRoughness ?? p.def;
@@ -1946,6 +2015,8 @@ function renderSlotParams(item, asset, i) {
     }
   };
   const put = (ir, v) => {
+    const f = OVERLAY_FIELD[ir];
+    if (f) { putOverlay(d, { [f]: v }); return; }
     switch (ir) {
       case 'color': pbr.color = v; break;
       case 'roughness': pbr.roughness = v; break;
@@ -1956,33 +2027,21 @@ function renderSlotParams(item, asset, i) {
       case 'textureRotation': pbr.textureRotation = v; break;
       case 'normalScale': pbr.normal = { ...(pbr.normal ?? {}), map: pbr.normal?.map ?? null, scale: v }; break;
       case 'unevennessScale': d.unevenness = { ...(d.unevenness ?? {}), scale: v }; break;
-      case 'unevennessRotation': d.unevenness = { ...(d.unevenness ?? {}), rotation: v }; break;
+      case 'unevennessRotate90': d.unevenness = { ...(d.unevenness ?? {}), rotate90: v }; break;
       case 'unevennessAmount': d.unevenness = { ...(d.unevenness ?? {}), amount: v }; break;
       /* 纹样层：写的是产品级 `overlay`，并把老字段 `pattern` 摘掉 ——
          一次只留一个真相，否则"存盘 → 重开"会看到两套参数打架（overlay 赢，
          但 JSON 里多出一段谁也看不懂的 pattern）。kind 从现值继承，
          这样只调缩放/强度时不会把纹样悄悄换成"无"。 */
+      /* 换种类 = 换一套参数：板条的板长/错缝/姿态开关不该带到方砖上（legacy 同语义） */
       case 'overlayTexture': {
         const prev = overlayOf(d);
-        d.overlay = { texture: v, scale: prev?.scale ?? 1, strength: prev?.strength ?? 100 };
+        d.overlay = { texture: v, strength: prev?.strength ?? 100 };
         delete d.pattern;
         delete d.patternAmount;
         break;
       }
-      case 'overlayScale': {
-        const prev = overlayOf(d);
-        d.overlay = { texture: prev?.texture ?? 'none', scale: v, strength: prev?.strength ?? 100 };
-        delete d.pattern;
-        delete d.patternAmount;
-        break;
-      }
-      case 'overlayStrength': {
-        const prev = overlayOf(d);
-        d.overlay = { texture: prev?.texture ?? 'none', scale: prev?.scale ?? 1, strength: v };
-        delete d.pattern;
-        delete d.patternAmount;
-        break;
-      }
+      case 'overlayStrength': putOverlay(d, { strength: v }); break;
       case 'clearcoat': pbr.clearcoat = v; break;
       case 'clearcoatRoughness': pbr.clearcoatRoughness = v; break;
       case 'transmission': pbr.transmission = v; break;
@@ -2007,6 +2066,10 @@ function renderSlotParams(item, asset, i) {
   };
 
   let lastGroup = null;
+  /* 行元素按 ir 记下来：错缝选"随机"时要把"行数/距离"置灰（legacy 的做法）——
+     留着可拖但没反应，比灰掉更让人以为坏了。 */
+  const rowOf = new Map();
+  const reRender = () => renderSlotParams(item, asset, i);
   for (const p of schema) {
     const value = cur(p);
     if (p.group !== lastGroup) {
@@ -2016,30 +2079,57 @@ function renderSlotParams(item, asset, i) {
       grp.textContent = p.group;
       host.appendChild(grp);
     }
+    let el;
     if (p.type === 'color') {
-      const row = document.createElement('div');
-      row.className = 'prow colors';
-      row.innerHTML = `<span>${p.label}</span><div class="swatches"><input type="color" value="${value}"></div>`;
-      row.querySelector('input').addEventListener('input', (e) => {
+      el = document.createElement('div');
+      el.className = 'prow colors';
+      el.innerHTML = `<span>${p.label}</span><div class="swatches"><input type="color" value="${value}"></div>`;
+      el.querySelector('input').addEventListener('input', (e) => {
         put(p.ir, e.target.value);
         applyOne(p.ir, e.target.value);
       });
-      host.appendChild(row);
     } else if (p.type === 'enum') {
-      const row = document.createElement('div');
-      row.className = 'prow';
-      row.innerHTML = `<span>${p.label}</span><select>${(p.options ?? [])
-        .map((o) => `<option value="${o}"${o === value ? ' selected' : ''}>${o}</option>`).join('')}</select>`;
-      row.querySelector('select').addEventListener('change', (e) => {
+      el = document.createElement('div');
+      el.className = 'prow';
+      el.innerHTML = `<span>${p.label}</span><select>${(p.options ?? [])
+        .map((o) => `<option value="${o}"${o === value ? ' selected' : ''}>${p.optionLabels?.[o] ?? o}</option>`)
+        .join('')}</select>`;
+      el.querySelector('select').addEventListener('change', (e) => {
         put(p.ir, e.target.value);
         applyOne(p.ir, e.target.value);
+        /* 换纹样种类 = 换一整套参数；换成"随机/规则"错缝 = 行数与距离要启用/置灰。
+           两种都得按新状态重建这一块面板。 */
+        if (p.ir === 'overlayTexture' || p.ir === 'overlayStagger') reRender();
       });
-      host.appendChild(row);
+    } else if (p.type === 'bool') {
+      /* 勾选项（legacy 的 CHK）：自己一行，标签在左、方框在右 */
+      el = document.createElement('div');
+      el.className = 'prow check';
+      el.innerHTML = `<span>${p.label}</span>`
+        + `<input type="checkbox"${value === true ? ' checked' : ''}>`;
+      el.querySelector('input').addEventListener('change', (e) => {
+        put(p.ir, e.target.checked);
+        applyOne(p.ir, e.target.checked);
+      });
     } else {
-      host.appendChild(rangeRow(p.label, value, p.min ?? 0, p.max ?? 1, p.step ?? 0.01, (v) => {
+      el = rangeRow(p.label, value, p.min ?? 0, p.max ?? 1, p.step ?? 0.01, (v) => {
         put(p.ir, v);
         applyOne(p.ir, v);
-      }));
+      }, fmtMeters(p.unit, p.step ?? 0.01));
+    }
+    rowOf.set(p.ir, el);
+    host.appendChild(el);
+  }
+
+  /* 随机错缝下"行数/距离"不起作用（规则错缝才用），置灰并说明一句。
+     注意要回退到出厂值：刚切换种类时 overlay 里还没写 stagger，读不到就当"随机"。 */
+  const staggerNow = ovCfg?.stagger ?? caps.overlayDefault?.[ovKind]?.stagger ?? 'rows';
+  if (staggerNow === 'random') {
+    for (const ir of ['overlayRows', 'overlayDist']) {
+      const row = rowOf.get(ir);
+      if (!row) continue;
+      row.style.opacity = '0.35';
+      row.querySelectorAll('input').forEach((inp) => { inp.disabled = true; });
     }
   }
 }

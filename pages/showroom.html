@@ -119,16 +119,26 @@
     border-radius:4px;color:#dbe3f0;font-size:11px;padding:2px 3px}
   #card .slot.on select{border-color:#5b8ff0;box-shadow:0 0 0 1px rgba(91,143,240,.35)}
   #card .params{margin-top:6px}
-  #card .prow{display:grid;grid-template-columns:62px 1fr 34px;align-items:center;gap:6px;
+  /* 数值列 44px：米制参数要显示 "5.5 mm" / "40 cm"，34px 会被折成两行 */
+  #card .prow{display:grid;grid-template-columns:64px 1fr 44px;align-items:center;gap:6px;
     margin:4px 0;font-size:10.5px;color:#a9b8cc}
   #card .prow input[type=range]{width:100%;accent-color:#5b8ff0;height:13px}
   #card .prow .val{text-align:right;color:#8fa1b8;font-variant-numeric:tabular-nums}
-  #card .prow.colors{grid-template-columns:62px 1fr}
+  #card .prow.colors{grid-template-columns:64px 1fr}
+  /* 勾选项：标签在左、方框靠左，右边不留空的数值列。
+     自绘复选框 —— 浏览器默认在深色面板上是一块白方块，未勾选时看着像已勾选。 */
+  #card .prow.check{grid-template-columns:64px 1fr}
+  #card .prow.check input{appearance:none;-webkit-appearance:none;justify-self:start;
+    width:13px;height:13px;margin:0;border:1px solid #3a4860;border-radius:3px;
+    background:#111722;cursor:pointer;position:relative}
+  #card .prow.check input:checked{background:#5b8ff0;border-color:#5b8ff0}
+  #card .prow.check input:checked::after{content:'';position:absolute;left:3px;top:0;
+    width:4px;height:8px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
   #card .swatches{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
   #card .swatches.one{grid-template-columns:64px}
   #card .swatches input{width:100%;height:16px;padding:0;border:1px solid #33405a;
     border-radius:3px;background:none}
-  #card .prow.size{grid-template-columns:62px 1fr}
+  #card .prow.size{grid-template-columns:64px 1fr}
   #card .duo{display:grid;grid-template-columns:1fr 1fr;gap:4px}
   #card .duo input{width:100%;box-sizing:border-box;background:#111722;border:1px solid #33405a;
     border-radius:4px;color:#e8ecf4;padding:1px 3px;font-size:10.5px}

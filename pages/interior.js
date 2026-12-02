@@ -56,7 +56,9 @@ const q = new URLSearchParams(location.search);
 if (q.has('noenv')) ir.env = { ...ir.env, intensity: 0 };
 // ?nodetail：关掉世界空间细节层，用来判断"画面变暗/发灰"是不是这一层造成的
 if (q.has('nodetail')) {
-  for (const m of Object.values(ir.materials)) delete m.bump;
+  /* 整体凹凸现在有**类别预设**（库的 bases.ts 的 detailPreset）：没写 bump 等于
+     "用这一类出厂的凹凸"，删字段不再表示关闭 —— 要关就显式写 amount:0。 */
+  for (const m of Object.values(ir.materials)) m.bump = { scale: 1, amount: 0 };
 }
 // ?nopattern：关掉拼缝层，用来判断"那些虚线是板缝还是别的 pass"
 if (q.has('nopattern')) {
