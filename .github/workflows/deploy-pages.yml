@@ -129,13 +129,20 @@ jobs:
         run: |
           set -euo pipefail
           D=.cache/dist
-          # 三个入口页
+          # 入口页：首页 + 主演示。对照页 interior 不进部署产物（见 vite.config.js
+          # 的 WITH_INTERIOR），所以这里**只断言它不存在**，不能再要求它存在。
           test -f "$D/index.html"
           test -f "$D/pages/showroom.html"
-          test -f "$D/pages/interior.html"
-          # 页面运行时 fetch 的场景
+          if [ -e "$D/pages/interior.html" ]; then
+            echo "::error::对照页不该进部署产物，但产物里有 pages/interior.html"
+            exit 1
+          fi
+          # 页面运行时 fetch 的场景。room.json 属于对照页，同样不该出现。
           test -f "$D/scenes/showroom.json"
-          test -f "$D/scenes/room.json"
+          if [ -e "$D/scenes/room.json" ]; then
+            echo "::error::room.json 只被对照页使用，不该进部署产物"
+            exit 1
+          fi
           # 场景引用的模型：一个都没有说明资产没搬进来
           n=$(find "$D/assets" -name '*.glb' | wc -l)
           echo "产物内 GLB：$n 个"
@@ -144,25 +151,28 @@ jobs:
           # 资源引用必须在**页面自己这个目录**下可解析。
           # 之前这里只 grep 前缀字符串，前缀写错（/<repo>/ 但站点在根域名）
           # 照样能通过 —— 检查的是"写进去了"，不是"写得对"。
-          # 现在按实际解析规则验：取出 src/href，相对 pages/ 解析，
+          # 现在按实际解析规则验：取出 src/href，相对页面所在目录解析，
           # 落到产物里的文件必须存在。
-          html=$D/pages/showroom.html
+          # 扫描范围是**产物里实际存在的所有 html**，加了页面就自动覆盖到。
           miss=0
-          while IFS= read -r ref; do
-            case "$ref" in
-              # 内联资源与外链不参与"产物内是否存在"的判断
-              data:*|http:*|https:*|mailto:*|'#') continue ;;
-              /*)
-                echo "::error::页面里有根绝对路径：$ref"
-                echo "（站点若换到自定义域名/子路径就会 404，应使用相对路径）"
-                miss=$((miss+1)) ;;
-              *)
-                # pages/showroom.html 引用 ../assets/x.js → 产物里的相对位置
-                p=$(cd "$D/pages" && realpath -m "$ref")
-                if [ -f "$p" ]; then :; else echo "::error::产物缺文件：$ref"; miss=$((miss+1)); fi
-                ;;
-            esac
-          done < <(grep -oE '(src|href)="[^"]+"' "$html" | sed -E 's/^(src|href)="//; s/"$//')
+          while IFS= read -r html; do
+            base=$(dirname "$html")
+            while IFS= read -r ref; do
+              case "$ref" in
+                # 内联资源与外链不参与"产物内是否存在"的判断
+                data:*|http:*|https:*|mailto:*|'#') continue ;;
+                /*)
+                  echo "::error::$html 里有根绝对路径：$ref"
+                  echo "（站点若换到自定义域名/子路径就会 404，应使用相对路径）"
+                  miss=$((miss+1)) ;;
+                *)
+                  # pages/showroom.html 引用 ../assets/x.js → 产物里的相对位置
+                  p=$(cd "$base" && realpath -m "$ref")
+                  if [ -f "$p" ]; then :; else echo "::error::$html 缺文件：$ref"; miss=$((miss+1)); fi
+                  ;;
+              esac
+            done < <(grep -oE '(src|href)="[^"]+"' "$html" | sed -E 's/^(src|href)="//; s/"$//')
+          done < <(find "$D" -name '*.html' -type f)
           test "$miss" -eq 0
           echo "资源引用：全部相对且都能落在产物里 ✓"
           du -sh "$D"

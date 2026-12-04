@@ -20,6 +20,20 @@ import { editorFs } from './tools/vite-editor-fs.mjs';
 const BASE = process.env.SITE_BASE || './';
 
 /**
+ * 对照页 `pages/interior.html` **不进部署产物**。
+ *
+ * 它照 `describe()` 全量铺参数、并与 legacy 做像素对比，是开发期的验收页；
+ * 线上放着只会让人多点进一个"看起来很乱"的页面。而且它锁着
+ * `scenes/room.json`（1.28 MB，几何全内联、不引用任何 GLB）——
+ * 入口不打包，这份 JSON 也就不会进产物。
+ *
+ * 注意这是**构建期**开关，不影响 `npm run dev`：本地两个页面都还在，
+ * `interior:check` / `verify:vs-legacy` / `capture --url pages/interior.html`
+ * 全部照常。要临时出全量包用 `WITH_INTERIOR=1 npm run build`。
+ */
+const WITH_INTERIOR = process.env.WITH_INTERIOR === '1';
+
+/**
  * 把仓库里的 `scenes/` 与 `assets/` 原样搬进产物。
  *
  * 运行时页面是这么找东西的（pages/showroom.js）：
@@ -51,13 +65,30 @@ function copyRuntimeAssets() {
         console.warn('[runtime-assets] 找不到 scenes/，产物将无法加载场景');
         return;
       }
-      // 场景 JSON 全量搬：它们就是站点内容本身，一共才 1.4MB
-      fs.cpSync(scenesDir, path.join(outDir, 'scenes'), { recursive: true });
-      // 资产按引用搬：扫场景里出现的 "*.glb"，只复制命中的
+      /* 场景 JSON：只搬**有页面在用**的。
+         showroom.js fetch 的是 scenes/showroom.json；room.json 只属于对照页，
+         对照页不进产物时它也不该进（1.28 MB，几何全内联）。
+         scenes 里其余文件（如 showroom-views.json）是截图工具的机位表，
+         没有页面 fetch 它，纯属死重量。 */
+      const scenesForPage = ['showroom.json'].concat(WITH_INTERIOR ? ['room.json'] : []);
+      const noScenes = [];
+      for (const f of scenesForPage) {
+        const src = path.join(scenesDir, f);
+        if (!fs.existsSync(src)) { noScenes.push(f); continue; }
+        // emptyOutDir 清过产物，scenes/ 目录本身不在了，得先建
+        fs.mkdirSync(path.join(outDir, 'scenes'), { recursive: true });
+        fs.copyFileSync(src, path.join(outDir, 'scenes', f));
+      }
+      if (noScenes.length) {
+        console.warn(`[runtime-assets] 产物需要的场景文件不存在：${noScenes.join(', ')}`);
+      }
+      // 资产按引用搬：扫**会被部署的**场景里出现的 "*.glb" 等，只复制命中的。
+      // 只扫 showroom.json —— 不部署的页面的引用不该把文件拖进产物。
       const refs = new Set();
-      for (const f of fs.readdirSync(scenesDir)) {
-        if (!f.endsWith('.json')) continue;
-        const txt = fs.readFileSync(path.join(scenesDir, f), 'utf8');
+      for (const f of scenesForPage) {
+        const p = path.join(scenesDir, f);
+        if (!fs.existsSync(p)) continue;
+        const txt = fs.readFileSync(p, 'utf8');
         for (const m of txt.matchAll(/"([^"]+\.(?:glb|gltf|bin|ktx2|hdr|exr|png|jpg|webp))"/g)) {
           refs.add(m[1].replace(/^\.?\/?(assets\/)?/, ''));
         }
@@ -72,18 +103,16 @@ function copyRuntimeAssets() {
         fs.copyFileSync(src, dst);
         n++;
       }
-      // manifest 与说明页照抄，资产清单页要用
-      for (const f of ['manifest.json', 'README.md']) {
-        const src = path.join(assetsDir, f);
-        if (fs.existsSync(src)) fs.copyFileSync(src, path.join(outDir, 'assets', f));
-      }
+      /* 这里原先还照抄 assets/manifest.json 与 assets/README.md，
+         但产物里没有任何页面引用它们 —— 是写代码时顺手带的，不是需要。 */
       // 场景引用了但仓库里没有的（多半是 .gitignore 挡掉的贴图），必须喊出来，
       // 不然线上就是无声的 404
       if (missing.length) {
         console.warn(`[runtime-assets] ${missing.length} 个被引用文件在 assets/ 下不存在：`);
         for (const m of missing) console.warn(`  - ${m}`);
       }
-      console.log(`[runtime-assets] scenes 全量 + assets ${n}/${refs.size} 个被引用文件 → ${path.relative(rootDir, outDir) || '.'}`);
+      const mode = WITH_INTERIOR ? '含对照页' : '不含对照页';
+      console.log(`[runtime-assets] ${mode} · scenes ${scenesForPage.length - noScenes.length} 个 + assets ${n}/${refs.size} 个被引用文件 → ${path.relative(rootDir, outDir) || '.'}`);
     },
   };
 }
@@ -118,7 +147,8 @@ export default defineConfig({
       input: {
         index: 'index.html',
         showroom: 'pages/showroom.html',
-        interior: 'pages/interior.html',
+        // 对照页默认不进部署产物（见文件头的 WITH_INTERIOR）
+        ...(WITH_INTERIOR ? { interior: 'pages/interior.html' } : {}),
       },
     },
   },

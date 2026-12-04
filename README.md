@@ -11,10 +11,9 @@
 
 | 页面 | 装什么 |
 |---|---|
-| `index.html` | 仪表盘：能力清单 + 指向各用例 + 当前状态 |
-| `interior.html` | 主用例：材质、光照、后期、玻璃、骨骼人物、门窗开合、拖动 |
-| `edge-cases.html` | 坏数据：mm+Z-up、缺 UV/法线、8K 贴图 |
-| `perf.html` | 压力与过程：100 件、切 20 户型、context lost、帧时间 |
+| `index.html` | 入口索引页（部署后就是站点首页） |
+| `pages/showroom.html` | **主演示 / 线上唯一入口**：家装场景 + 由 `describe()` 生成的参数卡片 |
+| `pages/interior.html` | **对照页，不部署**：按 `describe()` 全量铺参数，与 legacy 做像素对比。本地 `npm run dev` 可访问，产物里没有（见「构建静态站」） |
 
 要覆盖哪些能力、每项怎么判，见 [`docs/coverage.md`](docs/coverage.md)。
 
@@ -49,14 +48,20 @@ npm run build        # → .cache/dist，可直接 npx serve
 
 `vite.config.js` 里两件事需要知道：
 
-- **入口是显式的**：仓库根没有 `index.html` 的老约定已经改了，现在根上有一个
-  页面索引页，`pages/showroom.html` 与 `pages/interior.html` 作为另外两个入口一起打包。
+- **入口是显式的**：仓库根有一个页面索引页，`pages/showroom.html` 是另一个入口。
   少列一个入口，那个页面就不在产物里。
-- **`scenes/` 与 `assets/` 由 `copy-runtime-assets` 插件搬进产物**。页面用的是
-  `fetch('../scenes/showroom.json')` 与 `ASSET_ROOT = '../assets/'`，这种运行时字符串
-  Vite 看不见，不会自动带上。资产按「场景 JSON 里真被引用的文件名」挑，77 MB 的
-  `assets/` 只会搬走实际用到的十来个 GLB；场景引用了但仓库里没有的文件会在构建时
-  打 warn 列出来（多数是被 `.gitignore` 挡掉的贴图）。
+  **对照页 `pages/interior.html` 默认不进产物**——它照 `describe()` 全量铺参数、
+  与 legacy 做像素对比，是开发期验收页，线上放着只是多一个"看起来很乱"的页面。
+  它锁着的 `scenes/room.json`（1.28 MB，几何全内联、不引用任何 GLB）也一并不打包。
+  想看全量包：`WITH_INTERIOR=1 npm run build`。`npm run dev` 不受影响，
+  本地两页都在，`interior:check` / `verify:vs-legacy` / 截图工具照常。
+- **`scenes/` 与 `assets/` 由 `copy-runtime-assets` 插件搬进产物，且只搬用得到的**。
+  页面用的是 `fetch('../scenes/showroom.json')` 与 `ASSET_ROOT = '../assets/'`，
+  这种运行时字符串 Vite 看不见，不会自动带上。场景只搬有页面 fetch 的那几个
+  （`showroom-views.json` 是截图工具机位表，没有页面引用它），资产按「场景 JSON 里
+  真被引用的文件名」挑，77 MB 的 `assets/` 只会搬走实际用到的十二个 GLB；
+  场景引用了但仓库里没有的文件会在构建时打 warn 列出来（多数是被 `.gitignore`
+  挡掉的贴图）。
 
 站点发布在 GitHub Pages（`.github/workflows/deploy-pages.yml`，推 `master` 触发）。
 CI 里有个绕不开的前置：库是 `file:../3d-home-renderer` 的同级目录依赖，干净机器上
@@ -71,8 +76,10 @@ CI 里有个绕不开的前置：库是 `file:../3d-home-renderer` 的同级目�
 库落后于示例时构建照样会成功，但页面会在运行时崩、白屏上线，所以在这里硬拦。
 
 产物校验也看**资源引用能不能真的解析到文件**，而不只是"前缀字符串写进去了"：
-按 `pages/showroom.html` 自己的目录解析每个 `src`/`href`，落到产物里必须存在，
-且不接受根绝对路径（那是换域名就 404 的源头）。
+遍历产物里**每一个 html**，按它自己所在的目录解析每个 `src`/`href`，落到产物里
+必须存在，且不接受根绝对路径（那是换域名就 404 的源头）。同时反向断言
+`pages/interior.html` 与 `scenes/room.json` **不该出现**——按"不该有"来拦，
+比只检查"该有的有"更能防住构建配置改错。
 
 ## 手动跑工具
 

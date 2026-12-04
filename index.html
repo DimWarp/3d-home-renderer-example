@@ -42,11 +42,9 @@
        含材质、纹样、整体凹凸、环境与相机视图的完整控制。</p>
   </a>
 
-  <a class="card" href="./pages/interior.html">
-    <h2>interior<span class="tag">对照页</span></h2>
-    <p>按 describe() 全量铺开的参数列表，用来核对库暴露的每一项是否都能落地，
-       也是与 legacy 版本做像素对比的基准页。</p>
-  </a>
+  <!-- 对照页 pages/interior.html 不进部署产物（见 vite.config.js 的 WITH_INTERIOR）。
+       它照 describe() 全量铺参数、与 legacy 做像素对比，是开发期验收页；
+       本地 npm run dev 仍然可以直接访问，只是不在这个索引里。 -->
 
   <footer>
     库：<a href="https://github.com/DimWarp/3d-home-renderer">github.com/DimWarp/3d-home-renderer</a><br>
