@@ -38,9 +38,14 @@ start.bat             # Windows cmd
 ## 构建静态站
 
 ```bash
-npm run build                                   # → .cache/dist，可直接 npx serve
-SITE_BASE=/3d-home-renderer-example/ npm run build   # 部署到子路径时用这个
+npm run build        # → .cache/dist，可直接 npx serve
 ```
+
+**`base` 默认是相对路径 `./`，通常不用管。** 这个站可能落在自定义域名根路径
+（`https://3dhome.dimwarp.com/`）、GitHub 项目页子路径（`https://<user>.github.io/<repo>/`）、
+或本地 `npx serve` 根路径 —— 相对路径在三种下都正确，绝对前缀只能命中其中一种。
+（曾经用仓库名推 `/<repo>/`，站点换到自定义域名后 JS 全部 404、页面白屏。）
+确实需要绝对前缀时用 `SITE_BASE=/xxx/ npm run build` 覆盖。
 
 `vite.config.js` 里两件事需要知道：
 
@@ -64,6 +69,10 @@ CI 里有个绕不开的前置：库是 `file:../3d-home-renderer` 的同级目�
 
 **它还会校验库的 `dist` 里有 `describe().sections`**——示例的面板依赖这个字段，
 库落后于示例时构建照样会成功，但页面会在运行时崩、白屏上线，所以在这里硬拦。
+
+产物校验也看**资源引用能不能真的解析到文件**，而不只是"前缀字符串写进去了"：
+按 `pages/showroom.html` 自己的目录解析每个 `src`/`href`，落到产物里必须存在，
+且不接受根绝对路径（那是换域名就 404 的源头）。
 
 ## 手动跑工具
 

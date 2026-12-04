@@ -26,7 +26,7 @@ on:
         required: false
         default: ''
       site_base:
-        description: '资源前缀（留空 = /<仓库名>/；部署到 <user>.github.io 根域名站时填 /）'
+        description: '资源前缀（留空 = 相对路径 ./，通吃根域名与子路径；一般不用填）'
         required: false
         default: ''
 
@@ -44,10 +44,11 @@ concurrency:
 env:
   # 库在 GitHub 上的位置。公开仓库，匿名 https clone 即可。
   LIB_REPO: https://github.com/DimWarp/3d-home-renderer.git
-  # 项目页挂在 <user>.github.io/<repo>/ 子路径下，资源前缀必须跟着变。
-  # 用仓库名推断而不是写死，改名后不会静默 404；
-  # 手动触发时可覆盖（<user>.github.io 这种根域名站要填 /）。
-  SITE_BASE: ${{ inputs.site_base || format('/{0}/', github.event.repository.name) }}
+  # 资源前缀**不要从仓库名推断**。这个站可能挂在自定义域名根路径
+  # （https://3dhome.dimwarp.com/），也可能挂在项目页子路径
+  # （https://<user>.github.io/<repo>/），推错一个就白屏。
+  # 留空让 vite.config.js 用相对路径 `./` —— 三种位置下都对。
+  SITE_BASE: ${{ inputs.site_base }}
 
 jobs:
   build:
@@ -139,9 +140,31 @@ jobs:
           n=$(find "$D/assets" -name '*.glb' | wc -l)
           echo "产物内 GLB：$n 个"
           test "$n" -ge 1
-          # 子路径前缀必须真的写进 HTML，否则线上 JS 全部 404
-          grep -q "$SITE_BASE" "$D/pages/showroom.html"
-          echo "base 前缀：$SITE_BASE ✓"
+
+          # 资源引用必须在**页面自己这个目录**下可解析。
+          # 之前这里只 grep 前缀字符串，前缀写错（/<repo>/ 但站点在根域名）
+          # 照样能通过 —— 检查的是"写进去了"，不是"写得对"。
+          # 现在按实际解析规则验：取出 src/href，相对 pages/ 解析，
+          # 落到产物里的文件必须存在。
+          html=$D/pages/showroom.html
+          miss=0
+          while IFS= read -r ref; do
+            case "$ref" in
+              # 内联资源与外链不参与"产物内是否存在"的判断
+              data:*|http:*|https:*|mailto:*|'#') continue ;;
+              /*)
+                echo "::error::页面里有根绝对路径：$ref"
+                echo "（站点若换到自定义域名/子路径就会 404，应使用相对路径）"
+                miss=$((miss+1)) ;;
+              *)
+                # pages/showroom.html 引用 ../assets/x.js → 产物里的相对位置
+                p=$(cd "$D/pages" && realpath -m "$ref")
+                if [ -f "$p" ]; then :; else echo "::error::产物缺文件：$ref"; miss=$((miss+1)); fi
+                ;;
+            esac
+          done < <(grep -oE '(src|href)="[^"]+"' "$html" | sed -E 's/^(src|href)="//; s/"$//')
+          test "$miss" -eq 0
+          echo "资源引用：全部相对且都能落在产物里 ✓"
           du -sh "$D"
 
       - uses: actions/configure-pages@v5

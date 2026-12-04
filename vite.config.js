@@ -4,11 +4,20 @@ import { defineConfig } from 'vite';
 import { editorFs } from './tools/vite-editor-fs.mjs';
 
 /**
- * 部署到 GitHub Pages 时站点挂在 `<user>.github.io/<repo>/` 子路径下，
- * 资源前缀必须跟着变，否则 JS/CSS/场景一律 404。CI 里用环境变量传进来；
- * 本地 `npm run build` 保持 `/`，出产物直接 `npx serve .cache/dist` 就能看。
+ * 资源前缀。默认 **相对路径** `./`，不是 `/`。
+ *
+ * 这个站可能落在三种位置，而 `./` 在三种下都正确：
+ *   · 自定义域名根路径        https://3dhome.dimwarp.com/
+ *   · GitHub 项目页子路径     https://<user>.github.io/<repo>/
+ *   · 本地 `npx serve` 根路径
+ * 绝对前缀（`/` 或 `/<repo>/`）只能命中其中一种 —— 之前用仓库名推 `/<repo>/`，
+ * 站点换到自定义域名后 JS 全 404，页面白屏，就是栽在这。
+ *
+ * 相对路径对 `pages/xxx.html` 生成 `../assets/…`，向上正确；根上的 index.html
+ * 生成 `./assets/…`，也正确。唯一代价是 SPA 深层路由不能用（本工程没有）。
+ * 需要显式指定时仍可用 `SITE_BASE` 覆盖。
  */
-const BASE = process.env.SITE_BASE || '/';
+const BASE = process.env.SITE_BASE || './';
 
 /**
  * 把仓库里的 `scenes/` 与 `assets/` 原样搬进产物。
