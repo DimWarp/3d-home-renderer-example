@@ -156,8 +156,179 @@ const assetRel = (file) => String(file ?? '').trim().replace(/\\/g, '/')
   .replace(/^\/+/, '');
 const assetUrl = (file) => new URL(ASSET_ROOT + assetRel(file), location.href).href;
 
+/* ── 素材加载：并发 + 进度 ───────────────────────────────
+ *
+ * 为什么要自己做下载：GLTFLoader.loadAsync 只有 onProgress 回调，没有
+ * "正在下哪个、下了多少"的全局视图，而 HUD 需要后者。所以先自己 fetch
+ * 拿到 ArrayBuffer 与字节数，再用 loader.parseAsync 解析（不二次下载）。
+ *
+ * 并发数取 4：模型合计 ~28MB，串行（旧实现）在网络差的环境下要几分钟，
+ * HUD 还会一直停在第一个文件名上——到底是"在下"还是"卡死"看不出来。
+ * 4 路并发能把总时长压到 1/4 左右，又不至于把小水管彻底挤爆
+ * （12 路全开时每个连接的吞吐都会掉，总时间反而更长）。
+ */
+const GLB_CONCURRENCY = 4;
+
+/** 一次装配的加载进度。HUD 每帧从它取数字，不靠事件 */
+const loadStats = {
+  total: 0,        // 待下载的资产数
+  done: 0,         // 已就绪数
+  bytes: 0,        // 已收字节
+  bytesTotal: 0,   // 总字节；由 head-request 阶段预先填满，拿不到时留 0 只影响分母
+  probe: false,    // 正在预取 Content-Length（此时进度条只有分母、没有分子）
+  files: [],       // [{ file, done }]，给"正在下哪个"用
+  t0: 0,           // 开始下载的时刻（performance.now），用来估剩余时间
+  settled: false,  // 收尾阶段（成功或失败）：true 之后不再刷加载进度
+};
+
+/** 更新 HUD 的加载进度行。60ms 节流：每收到一个 chunk 就重排文本太浪费 */
+let lastHudPaint = 0;
+/** 秒 → "12s" / "1m20s"。剩余时间只需要粗略量级，不必精确到毫秒 */
+const fmtSec = (s) => (s >= 60 ? `${Math.floor(s / 60)}m${Math.round(s % 60)}s` : `${Math.round(s)}s`);
+
+function paintLoadHud(force = false) {
+  /* 一旦进入"失败"或"成功"的收尾阶段就别再刷了。
+     原因：mapLimit 里某个 worker 抛错后 Promise.all 立刻 reject，
+     但**其它 worker 还在跑自己的 finally**，它们会继续调这里，
+     把 showFatal 写的错误信息盖回"加载素材 12/12 · 82%"。 */
+  if (loadStats.settled) return;
+  const now = performance.now();
+  if (!force && now - lastHudPaint < 60) return;
+  lastHudPaint = now;
+  const { total, done, bytes, bytesTotal, files, probe, t0 } = loadStats;
+  const cur = files.filter((f) => !f.done).map((f) => f.file);
+  const mb = (n) => (n / 1048576).toFixed(1);
+
+  /* 分母的含义要一次说清：所有文件的 Content-Length 事先就用 HEAD 取齐，
+     所以它从第一帧起就是最终值，不会像"边下边长"那样 14.2→20.2→28.2 乱跳。
+     分子钳到分母，避免 Content-Length 与实际字节数不一致时出现 30/28 MB。 */
+  const shown = Math.min(bytes, bytesTotal || bytes);
+  /* 百分比按**字节**算，不按文件个数：一个 10.9MB 的沙发在小水管下要下很久，
+     "0/12" 会长时间不动，看着像卡死；"1.9/28.2 MB (7%)" 才说明真的在走。 */
+  const pct = bytesTotal > 0 ? Math.floor((shown / bytesTotal) * 100) : -1;
+  const size = probe
+    ? `共 ${total} 个，正在取体积…`   /* 此时 bytesTotal 还没满，报它只有 0.0 MB */
+    : bytesTotal > 0
+      ? `${mb(shown)}/${mb(bytesTotal)} MB${pct >= 0 ? ` (${pct}%)` : ''}`
+      : `${mb(bytes)} MB`;
+
+  /* 慢网下"还要多久"比百分比更有用。用平均速率线性外推：
+     前几秒噪声大，下够 1MB 且过了 2 秒才算，避免出现 "剩余 999s" 这种吓人的数。 */
+  let eta = '';
+  if (!probe && bytesTotal > 0 && shown > 1048576 && t0 > 0) {
+    const el = (now - t0) / 1000;
+    if (el > 2) {
+      const remain = (bytesTotal - shown) / (shown / el);
+      if (remain > 0) eta = ` · 约剩 ${fmtSec(remain)}`;
+    }
+  }
+
+  const head = `加载素材 ${probe ? '…' : `${done}/${total}`} · ${size}${eta}`;
+  hud.textContent = probe || !cur.length
+    ? head
+    : `${head}\n正在下：${cur.slice(0, 4).join('、')}${cur.length > 4 ? ` 等 ${cur.length} 个` : ''}`;
+}
+
+/**
+ * 下载一个 GLB 并解析成 three 的对象树。
+ * @returns gltf 结构（scene/animations），与 GLTFLoader.loadAsync 一致
+ */
+async function fetchGlb(desc) {
+  const url = assetUrl(desc.file);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+  /* 这里**不再累加 bytesTotal**：分母已由 probeSizes() 用 HEAD 一次取齐。
+     边下边长会给出 14.2/14.2 → 20.2/20.2 这种自相矛盾的读数。 */
+
+  if (!res.body) {
+    /* 老浏览器没有流式 body：退化成一次性读完，进度就没有细粒度了 */
+    const buf = await res.arrayBuffer();
+    loadStats.bytes += buf.byteLength;
+    paintLoadHud();
+    return loader.parseAsync(buf, url.slice(0, url.lastIndexOf('/') + 1));
+  }
+
+  const reader = res.body.getReader();
+  const chunks = [];
+  let got = 0;          // **本文件**已收字节（loadStats.bytes 是全局的，不能当它用）
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.byteLength;
+    loadStats.bytes += value.byteLength;
+    paintLoadHud();
+  }
+  /* 拼成一整块再交给解析器：GLTFLoader 需要随机访问 GLB 头与 buffer 段 */
+  const buf = new Uint8Array(got);
+  let off = 0;
+  for (const c of chunks) { buf.set(c, off); off += c.byteLength; }
+  return loader.parseAsync(buf.buffer, url.slice(0, url.lastIndexOf('/') + 1));
+}
+
+/** 并发受限的 map：4 路同时跑，按输入顺序返回结果数组 */
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+/**
+ * 用 HEAD 一次性取齐所有文件的 Content-Length。
+ *
+ * 为什么值得多这一轮：不给分母的进度条在慢网下几乎没用 —— 用户看到
+ * "已下 5.2 MB" 无法判断还剩多久。边下边收集分母则更糟，会出现
+ * 14.2/14.2 → 20.2/20.2 这种自相矛盾的读数（分母跟着分子涨）。
+ * HEAD 只走头部，12 个请求并发很快，且能命中 CDN 缓存。
+ *
+ * 取不到（CORS、chunked、server 不支持 HEAD）就留 0，HUD 退化成只报已下量。
+ */
+async function probeSizes(list) {
+  loadStats.probe = true;
+  loadStats.bytesTotal = 0;
+  paintLoadHud(true);
+  let total = 0;
+  await mapLimit(list, 6, async ([, d]) => {
+    try {
+      const r = await fetch(assetUrl(d.file), { method: 'HEAD' });
+      if (!r.ok) return;
+      const n = Number(r.headers.get('content-length'));
+      if (Number.isFinite(n) && n > 0) total += n;
+    } catch { /* 取不到就少算一个，只影响分母精度 */ }
+  });
+  loadStats.bytesTotal = total;
+  loadStats.probe = false;
+  paintLoadHud(true);
+}
+
+/**
+ * 进度心跳。paintLoadHud 平时只在收到数据时触发 —— 网络彻底停住时
+ * 就一帧都不刷，"卡在 3/12" 和"真的死了"又分不出来了。
+ * 这个定时器每秒重画一次：数字不动至少说明页面还活着，剩余时间也在更新。
+ * 装配结束一定要 clearInterval，否则会一直改 HUD、盖掉"就绪"。
+ */
+let loadBeat = 0;
+function startLoadBeat() {
+  stopLoadBeat();
+  loadBeat = setInterval(() => paintLoadHud(true), 1000);
+}
+function stopLoadBeat() {
+  if (loadBeat) { clearInterval(loadBeat); loadBeat = 0; }
+}
+
 async function loadGlb(desc, texId) {
-  const gltf = await loader.loadAsync(assetUrl(desc.file));
+  /* 自己 fetch 再 parse：要拿字节数做进度（见 fetchGlb 的注释）。
+     loader.parseAsync 与 loadAsync 返回同一种对象，后面完全不变。 */
+  const gltf = await fetchGlb(desc);
   gltf.scene.updateMatrixWorld(true);
 
   /* 轨道绑定用 node.name，没名字就用 node.uuid（见 GLTFLoader._createAnimationTracks）。
@@ -590,15 +761,44 @@ async function buildFromSpec() {
      删了 —— 旧版无条件加载所有条目，孤儿条目 404 后 Promise 挂掉，
      HUD 永远停在"加载素材…"。孤儿不参与渲染，根本不需要加载。 */
   const usedAssets = new Set(spec.items.map((p) => p.asset));
-  for (const [id, d] of Object.entries(spec.glb)) {
-    if (!usedAssets.has(id)) continue;
-    hud.textContent = `加载素材 ${d.file}…`;
-    try {
-      nextAssets[id] = await loadGlb(d, texIds.texId);
-    } catch (e) {
-      /* 在用的资产真的缺文件：把问题说清楚，让顶层 catch 显示错误，别再静默卡死 */
-      throw new Error(`素材 ${d.file} 加载失败（资产 ${id}）：${e.message}。请恢复该文件，或在场景里删掉使用它的物件。`);
-    }
+  const pending = Object.entries(spec.glb).filter(([id]) => usedAssets.has(id));
+
+  /* 并发加载（原来是一个一个 await）。总数/字节数先摆进 loadStats，
+     HUD 才能显示 "3/12 · 5.2/28.1 MB" 而不是只报一个文件名。 */
+  loadStats.total = pending.length;
+  loadStats.done = 0;
+  loadStats.bytes = 0;
+  loadStats.settled = false;   // 每次装配重新开始一轮
+  loadStats.files = pending.map(([, d]) => ({ file: d.file, done: false }));
+
+  /* 先把分母取齐再开下：进度条从第一帧起就是准的 */
+  await probeSizes(pending);
+  loadStats.t0 = performance.now();   // 剩余时间从这里开始算
+  startLoadBeat();
+
+  try {
+    await mapLimit(pending, GLB_CONCURRENCY, async ([id, d], i) => {
+      const row = loadStats.files[i];
+      try {
+        nextAssets[id] = await loadGlb(d, texIds.texId);
+      } catch (e) {
+        /* 在用的资产真的缺文件：把问题说清楚，让顶层 catch 显示错误，别再静默卡死 */
+        throw new Error(`素材 ${d.file} 加载失败（资产 ${id}）：${e.message}。请恢复该文件，或在场景里删掉使用它的物件。`);
+      } finally {
+        row.done = true;
+        loadStats.done += 1;
+        paintLoadHud(true);
+      }
+    });
+  } finally {
+    /* 收尾（成功或失败）之后加载进度就作废了。单靠 stopLoadBeat 不够：
+       某个 worker 抛错时 Promise.all 立刻 reject，但**其它 worker 还在跑**，
+       它们各自 finally 里的 paintLoadHud 会在 reject 之后继续触发，把
+       showFatal 写下的错误信息盖回"加载素材 12/12 · 82%"。置位之后
+       paintLoadHud 直接早退，谁再调都改不动 HUD。 */
+    loadStats.settled = true;
+    /* 无论成败都要停：心跳会一直改 HUD，把"就绪"或错误信息盖掉 */
+    stopLoadBeat();
   }
 
   /* 隔断门：一个物件三块子部件，走层级路径（和带动画 GLB 一模一样） */
@@ -788,6 +988,9 @@ async function reloadScene() {
     showFatal(e);
     throw e;
   }
+  /* 装配成功：解除冻结。上一次可能是失败的（错误信息还在屏上），
+     这次成功就该让统计重新接管 HUD。 */
+  hudFrozen = false;
   onSceneReloaded?.();
   hud.textContent = '就绪';
 }
@@ -797,6 +1000,10 @@ async function reloadScene() {
  *  HUD 就永远停在「加载素材 …」，用户只能刷新，刷新还是一样。 */
 function showFatal(err) {
   const msg = err?.message ?? String(err);
+  /* 冻结统计刷新：渲染循环每 20 帧会用 `物件 N → mesh M …` 覆盖 hudBase，
+     把这条错误信息冲掉，屏幕上就只剩一个"空场景"的统计，看着像没报错。
+     失败之后场景本来也没装配成功，那些统计数字没有意义。 */
+  hudFrozen = true;
   hudBase = `场景装配失败：${msg}\n恢复方法：把报错的 GLB 放回 assets/ 对应路径，`;
   hudBase += '或在场景 JSON 里删掉使用它的物件与该资产条目。';
   hud.textContent = hudBase;
@@ -1751,6 +1958,8 @@ const SEG_NAMES = {
 const perfState = { enabled: false, gpu: false };
 const escHtml = (s) => s.replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
 let hudBase = '';   // 正文（纯文本），loop 每 20 帧更新一次
+/** 装配失败后置 true：渲染循环不再覆盖 hudBase，否则错误信息会被统计刷掉 */
+let hudFrozen = false;
 
 const renderHud = () => {
   const seg = renderer.stats.segments;
@@ -3412,7 +3621,7 @@ const loop = () => {
   }
   renderer.render(dt);
   updateSelectionUi();
-  if (++frames % 20 === 0) {
+  if (++frames % 20 === 0 && !hudFrozen) {
     const s = renderer.stats;
     /* 缓冲尺寸 = CSS × 像素比：它才是 GPU 真正的填充量，"掉帧"的大头都在这 */
     const bw = canvas.width, bh = canvas.height;
