@@ -88,6 +88,35 @@ const checkRow = (page, label) => page.evaluate((t) => {
   };
 }, label);
 
+/** 每格姿态下拉：按行标签每次重新查（卡片会重建，句柄会失效） */
+const poseRowSel = `[...document.querySelectorAll('#card #slotParams .prow')]
+  .find((r) => r.querySelector('span')?.textContent === '每格姿态')?.querySelector('select') ?? null`;
+
+/** 有没有「每格姿态」这一行 */
+const hasPose = (page) => page.evaluate(`!!(${poseRowSel})`);
+
+/** 当前姿态下拉的选项值与显示名（没有这一行返回 null） */
+const poseOptions = (page) => page.evaluate(`(() => {
+  const sel = ${poseRowSel};
+  return sel ? [...sel.options].map((o) => ({ value: o.value, label: o.textContent })) : null;
+})()`);
+
+/** 读当前姿态（没有就是 null） */
+const readPose = (page) => page.evaluate(`(() => {
+  const sel = ${poseRowSel};
+  return sel ? sel.value : null;
+})()`);
+
+const setPose = async (page, value) => {
+  await page.evaluate(`(() => {
+    const sel = ${poseRowSel};
+    if (!sel) throw new Error('没有「每格姿态」下拉');
+    sel.value = ${JSON.stringify(value)};
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await sleep(600);
+};
+
 const setCheck = async (page, label, on) => {
   await page.evaluate(([t, v]) => {
     const row = [...document.querySelectorAll('#card #slotParams .prow')]
@@ -117,8 +146,7 @@ const handleOf = (page, meshName) => page.evaluate((name) => {
     tint: u.uPatTint.value,
     color: u.uPatColor.value.getHexString(),
     rot: u.uPatRot.value,
-    mirror: u.uPatMir.value,
-    rot4: u.uPatRot4.value,
+    pose: u.uPatPose.value,
     overlay: h.overlay,
     patternReady: h.patternReady,
   };
@@ -209,7 +237,7 @@ try {
   const tile = await handleOf(page, 'wall-back-l');
   assert.equal(tile.kind, 1);
   assert.deepEqual(tile.cell, [0.6, 0.6]);
-  assert.deepEqual([tile.rot, tile.mirror, tile.rot4], [0, 0, 0], '姿态开关默认应该全关');
+  assert.deepEqual([tile.rot, tile.pose], [0, 0], '整层旋转关着、每格姿态为「无」');
 
   /* 「纹样缩放」已删除（格子按米直接给）；原位换成「旋转 90°」勾选 */
   const hasScaleRow = await page.evaluate(() =>
@@ -226,15 +254,25 @@ try {
   assert.equal(rotated.rot, 1, '勾了旋转 90° 但 uniform 没变');
   assert.deepEqual(rotated.cell, [0.6, 0.6], '旋转不该改格子');
 
-  /* 方砖有「随机镜像 / 随机旋转」两项，板条只有镜像（窄条转 90° 会变形） */
-  assert.ok(await checkRow(page, '随机镜像'), '方砖缺「随机镜像」');
-  assert.ok(await checkRow(page, '随机旋转'), '方砖缺「随机旋转」');
-  assert.equal((await checkRow(page, '随机镜像')).checked, false, '随机镜像默认不该勾上');
-  assert.equal((await checkRow(page, '随机旋转')).checked, false, '随机旋转默认不该勾上');
-  await setCheck(page, '随机镜像', true);
-  await setCheck(page, '随机旋转', true);
+  /* 每格姿态是**一个下拉、三选一**（互斥）：方砖有三个值 + 无，板条只有「无 / 随机镜像」 */
+  assert.ok(await hasPose(page), '方砖的参数面里没有「每格姿态」下拉');
+  const tilePoses = await poseOptions(page);
+  assert.deepEqual(
+    tilePoses.map((o) => o.value),
+    ['none', 'mirror', 'rotate4', 'tileRotate'],
+    `方砖的姿态选项不对：${JSON.stringify(tilePoses)}`,
+  );
+  assert.equal(await readPose(page), 'none', '姿态缺省应该是「无」');
+  /* 三个值互斥：选一个，uniform 只会是它那一个码 */
+  await setPose(page, 'mirror');
+  assert.equal((await handleOf(page, 'wall-back-l')).pose, 1, '随机镜像没落到 uniform');
+  await setPose(page, 'rotate4');
+  assert.equal((await handleOf(page, 'wall-back-l')).pose, 2, '随机旋转没落到 uniform');
+  await setPose(page, 'tileRotate');
+  assert.equal((await handleOf(page, 'wall-back-l')).pose, 3, '棋盘格错位旋转没落到 uniform');
+  await setPose(page, 'none');
   const posed = await handleOf(page, 'wall-back-l');
-  assert.deepEqual([posed.rot, posed.mirror, posed.rot4], [1, 1, 1], '镜像/随机转向没落到 uniform');
+  assert.deepEqual([posed.rot, posed.pose], [1, 0], '选「无」要能把姿态关掉');
   await setCheck(page, '旋转 90°', false);
 
   /* ── 2.5 逐项参数（legacy 面板的「纹 · xx」）：每一项都能单独改、都真的落到画面上 ── */
@@ -332,13 +370,16 @@ try {
   }, floorSel2);
   await page.evaluate(() => window.__dbg.setView({ cam: { pos: [0.6, 1.0, 1.4], target: [-1.2, 0.1, -0.6], fov: 40 } }));
   await sleep(900);
-  assert.equal(await checkRow(page, '随机旋转'), null, '板条不该出现随机旋转（窄条转 90° 会变形）');
+  assert.ok(await hasPose(page), '板条应该有「每格姿态」下拉（目前只有随机镜像）');
+  const plankPoses = await poseOptions(page);
+  assert.deepEqual(plankPoses.map((o) => o.value), ['none', 'mirror'],
+    `板条的姿态选项不对（窄条转 90° 会变形）：${JSON.stringify(plankPoses)}`);
   const floorMir0 = await handleOf(page, 'floor');
-  assert.equal(floorMir0.mirror, 0, '刚换成板条时镜像应该关着');
+  assert.equal(floorMir0.pose, 0, '刚换成板条时姿态应该为「无」');
   await page.screenshot({ path: '.cache/overlay-mirror-off.png' });
-  await setCheck(page, '随机镜像', true);
+  await setPose(page, 'mirror');
   const floorMir1 = await handleOf(page, 'floor');
-  assert.equal(floorMir1.mirror, 1, '地板开随机镜像没落到 uniform');
+  assert.equal(floorMir1.pose, 1, '地板选随机镜像没落到 uniform');
   await page.screenshot({ path: '.cache/overlay-mirror-on.png' });
   const mirrorDiff = meanDiff('.cache/overlay-mirror-off.png', '.cache/overlay-mirror-on.png');
   assert.ok(mirrorDiff > 0.2, `开了随机镜像，木纹几乎没变（${mirrorDiff.toFixed(3)}）—— 镜像只写了 uniform？`);
@@ -386,7 +427,7 @@ try {
 
   assert.deepEqual(errors, [], `页面错误：${errors.join('; ')}`);
   console.log(`[overlay] ok  地板 ${floorDiff.toFixed(2)} · 墙 ${wallDiff.toFixed(2)} · `
-    + `初始 ${initial}/100% · 姿态 转${posed.rot}/镜${posed.mirror}/转4 ${posed.rot4} · `
+    + `初始 ${initial}/100% · 姿态 转${posed.rot}/每格${posed.pose} · `
     + `镜像 ${mirrorDiff.toFixed(2)} · 逐项 缝 ${seamDiff.toFixed(2)}/板宽 ${widthDiff.toFixed(2)} · `
     + `贴图缩放 ${tsDiff.toFixed(2)}（板长对照 ${lenDiff.toFixed(2)}）`);
 } finally {

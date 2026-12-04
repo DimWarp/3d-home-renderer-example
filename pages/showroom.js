@@ -20,7 +20,9 @@ import { createMood, moodAt } from './mood.js';
 
 const hud = document.getElementById('hud');
 const canvas = document.getElementById('view');
-const spec = await (await fetch('../scenes/showroom.json')).json();
+/* no-store：场景文件是"仓库里的当前真相"，浏览器缓存一份旧的会造成
+   "刷新后还是上一版材质、重选一次才对"这种假象（拉取/保存后尤其明显）。 */
+const spec = await (await fetch('../scenes/showroom.json', { cache: 'no-store' })).json();
 /* 落盘快照：复制视角时判断"场景有没有未保存的改动"（改了的话贴给我的机位也对不上） */
 let specAtLoad = JSON.stringify(spec);
 
@@ -1680,10 +1682,9 @@ const overlayOf = (d) => {
       color: pt.color,
       stagger: pt.jitter > 0 ? 'random' : 'rows',
       rows: pt.rows,
-      /* 姿态开关只在打开时写：JSON 里不该留一堆没意义的 "rotate": false */
+      /* 姿态只在非"无"时写：JSON 里不该留没意义的 "pose": "none" */
       ...(pt.rotate === true ? { rotate: true } : {}),
-      ...(pt.mirror === true ? { mirror: true } : {}),
-      ...(pt.rotate4 === true ? { rotate4: true } : {}),
+      ...(pt.pose && pt.pose !== 'none' ? { pose: pt.pose } : {}),
     };
     /* 随机错缝时 offset 不参与画面（写的是 0 也没意义），别把它当成"错位距离"——
        面板显示 0 会让人以为"切到规则就没有错位"，其实该看的是出厂值 1 个板长。 */
@@ -1713,7 +1714,9 @@ const fillBaseDefaults = (entry) => {
   if (!s.size || s.size[0] <= 0 || s.size[1] <= 0) s.size = [...bp.size];
   if (!s.colors?.length) s.colors = [...bp.colors];
   if (!s.params?.length) s.params = [...bp.params];
-  if (typeof s.seed !== 'number') s.seed = 7;
+  /* 出厂种子来自材质目录（describe().baseParams[].seed）。以前写死 7，
+     和场景文件里的 seed 16 不是同一个，换材质后木纹会"变一张"。 */
+  if (typeof s.seed !== 'number') s.seed = bp.seed ?? 7;
   /* 整体凹凸**不在这里补值**：缺省由库按基底类别给（木 = scene 那套拉长的丝状噪声，
      石/金属/涂料 = 同一套等向砂粒，织物没有这一层）。页面以前一律写
      `{ scale: 28, amount: 1 }`，等于所有材质都被按"最重的一档"做了一遍 ——
@@ -1809,6 +1812,13 @@ const onSlotChange = (item, asset, i, select) => {
   } else {
     const base = v.slice(5);
     const bp = caps.baseParams[base];
+    /* 换基底 = 换"这块料是什么"，**不动这一层的纹样**：
+       以前这里从零新建描述符，地板选一次材质就把板缝弄没了 —— 加载时的地板
+       （场景里带 pattern）与重选后的地板（无纹样）看起来是两种材质。 */
+    const prev = slotEdits.get(`${item.id}:${i}`)?.desc;
+    const keepOverlay = prev?.overlay ? deepClone(prev.overlay) : undefined;
+    const keepPattern = prev?.pattern ? deepClone(prev.pattern) : undefined;
+    const keepUneven = prev?.unevenness ? deepClone(prev.unevenness) : undefined;
     entry = {
       kind: 'base',
       base,
@@ -1818,8 +1828,13 @@ const onSlotChange = (item, asset, i, select) => {
           size: [...(bp?.size ?? [1, 1])],
           colors: [...(bp?.colors ?? ['#cccccc'])],
           params: [...(bp?.params ?? [0])],
-          seed: 7 + i * 13 + (seedCounter++ % 89),
+          /* 出厂种子：同一块料每次选出来木纹一致（以前每次随机，重开页面又变回场景里的，
+             "刚加载是老的、重选才正常"有一半来自这里） */
+          seed: bp?.seed ?? (7 + i * 13),
         },
+        ...(keepOverlay ? { overlay: keepOverlay } : {}),
+        ...(keepPattern ? { pattern: keepPattern } : {}),
+        ...(keepUneven ? { unevenness: keepUneven } : {}),
         /* bump 不写：让库按基底类别取预设（见 fillBaseDefaults 的注释）。
            面板上的「整体凹凸」三根滑杆是**倍率**，1 = 该类别出厂值。 */
       },
@@ -1978,7 +1993,7 @@ function renderSlotParams(item, asset, i) {
     overlaySeam: 'seam', overlayDepth: 'depth', overlayTint: 'tint', overlayColor: 'color',
     overlayLength: 'length', overlayWidth: 'width', overlayBand: 'band',
     overlayStagger: 'stagger', overlayRows: 'rows', overlayDist: 'dist',
-    overlayRotate: 'rotate', overlayMirror: 'mirror', overlayRotate4: 'rotate4',
+    overlayRotate: 'rotate', overlayPose: 'pose',
   };
   const pbr = d.pbr ?? (d.pbr = {});
   const cur = (p) => {

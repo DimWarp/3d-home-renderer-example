@@ -37,7 +37,7 @@
         "jitter": 1,
         "seam": 0.0055,
         "depth": 0.58,
-        "tint": 0.17,
+        "tint": 0,
         "color": "#2a1a0e"
       },
       "bump": {

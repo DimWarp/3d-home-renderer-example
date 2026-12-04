@@ -108,12 +108,14 @@ try {
   const none = await measure('none', 'none');
   const plank = await measure('plank', 'plank');
   const tile = await measure('tile', 'tile');
+  /* 人字拼的缝全是 45° 斜线，是这套带限逻辑最吃紧的一种（斜缝的 fwidth 各向异性最明显） */
+  const herring = await measure('herringbone', 'herringbone');
 
   /* 整层关掉是基线（基底本身已经烘焙过，只剩几何边缘的一点差） */
   assert.ok(none.p99 <= 4, `基线（无纹样）就有 p99=${none.p99}，先查基底烘焙`);
   /* 缝的过渡带必须和缝同量级，否则断成虚线点：这条线是 p99≈6~7，
      11 以上说明又退回"靠 fwidth 单打独斗"的老写法 */
-  for (const [name, st] of [['板条', plank], ['方砖', tile]]) {
+  for (const [name, st] of [['板条', plank], ['方砖', tile], ['人字拼', herring]]) {
     assert.ok(st.p99 <= 9, `${name}的缝走样 p99=${st.p99}（>9 就是断成虚线点了）`);
     assert.ok(st.p99 <= none.p99 + 6, `${name}的缝比基底本身糙太多：p99 ${st.p99} vs 基线 ${none.p99}`);
   }
@@ -142,7 +144,7 @@ try {
   assert.ok(shader.frag.includes('gLod'), '解析梯度没有按距离收掉，远景地板会闪');
 
   console.log(`[aa] ok  基线 p99 ${none.p99} · 板条 ${plank.p99} · 方砖 ${tile.p99}`
-    + `（均值 ${none.mean}/${plank.mean}/${tile.mean}）`);
+    + ` · 人字拼 ${herring.p99}（均值 ${none.mean}/${plank.mean}/${tile.mean}/${herring.mean}）`);
 } finally {
   await browser.close();
 }
