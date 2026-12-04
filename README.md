@@ -1,6 +1,6 @@
 # 3D Home Renderer · 示例工程
 
-主库 [`3d-home-renderer`](https://gitee.com/tcsn59/3d-home-renderer) 的配套工程，**给调用者看效果、也给调用者的工程师当接入参考**。
+主库 [`3d-home-renderer`](https://github.com/DimWarp/3d-home-renderer) 的配套工程，**给调用者看效果、也给调用者的工程师当接入参考**。
 
 库只产出像素、不产出界面，所以库能做什么只能在这里看。
 
@@ -34,6 +34,36 @@ start.bat             # Windows cmd
 `start.sh --no-build` 跳过库构建（库没改过时更快）；`--rebuild` 强制重装依赖。
 **改了库的源码必须重新构建**——示例消费的是库的 `dist/`，不是源码；
 想在另一个终端开 watch：`cd ../3d-home-renderer && npm run dev:lib`。
+
+## 构建静态站
+
+```bash
+npm run build                                   # → .cache/dist，可直接 npx serve
+SITE_BASE=/3d-home-renderer-example/ npm run build   # 部署到子路径时用这个
+```
+
+`vite.config.js` 里两件事需要知道：
+
+- **入口是显式的**：仓库根没有 `index.html` 的老约定已经改了，现在根上有一个
+  页面索引页，`pages/showroom.html` 与 `pages/interior.html` 作为另外两个入口一起打包。
+  少列一个入口，那个页面就不在产物里。
+- **`scenes/` 与 `assets/` 由 `copy-runtime-assets` 插件搬进产物**。页面用的是
+  `fetch('../scenes/showroom.json')` 与 `ASSET_ROOT = '../assets/'`，这种运行时字符串
+  Vite 看不见，不会自动带上。资产按「场景 JSON 里真被引用的文件名」挑，77 MB 的
+  `assets/` 只会搬走实际用到的十来个 GLB；场景引用了但仓库里没有的文件会在构建时
+  打 warn 列出来（多数是被 `.gitignore` 挡掉的贴图）。
+
+站点发布在 GitHub Pages（`.github/workflows/deploy-pages.yml`，推 `master` 触发）。
+CI 里有个绕不开的前置：库是 `file:../3d-home-renderer` 的同级目录依赖，干净机器上
+没有那个目录，所以工作流先把库 clone 进来、装依赖、`npm run build`，再构建示例。
+
+库取自 [`DimWarp/3d-home-renderer`](https://github.com/DimWarp/3d-home-renderer)
+（公开仓库，匿名 clone 即可；和示例同源，改完两边一起推）。两个仓库在 workspace 下
+并排放，`file:../` 正好命中。手动触发时可以填 `lib_ref` 指定库的分支/标签/SHA，
+在示例里试库的未合并改动不用改文件。
+
+**它还会校验库的 `dist` 里有 `describe().sections`**——示例的面板依赖这个字段，
+库落后于示例时构建照样会成功，但页面会在运行时崩、白屏上线，所以在这里硬拦。
 
 ## 手动跑工具
 
@@ -126,9 +156,14 @@ Actor 不进 `stats.meshes/triangles`（那是 IR 的账），但会进 draw cal
   拖滑杆不重建、不重编译。它是"整件"粒度（一个实例只有一份值），多槽会统一成同一个值；
   有程序化基底的件不开放粗糙度（基底自己写 `roughnessFactor`，覆盖无效）。「还原」把第一次改动前
   记下的原值再覆盖回去 —— 库没有"撤销覆盖"，属性清不掉
-  左侧是可折叠的**场景级渲染参数**面板，内容由 `renderer.describe()` 生成（`npm run material:check` 断言面板项数与 schema 一致、换材质不重建）。
-  19 项分两段：「即时生效」走 uniform，「需要重建 pass」松手才提交；`MSAA`、`阴影贴图上限` 这类"几选一"用下拉
-  （滑杆会拖出 1536 这种不在 2 的幂上的值，库还得回头 snap）。
+  左侧是可折叠的**场景级渲染参数**面板，内容由 `renderer.describe()` 生成（`npm run panel:check` 断言
+  大项结构与 `sections` 一致、总开关语义正确；`npm run material:check` 断言换材质不重建）。
+  面板按 `describe().sections` 分成 **7 个大项**（环境光遮蔽 / 阴影 / 辉光 / 雾与光轴 / 景深 / 调色 /
+  分辨率与抗锯齿），一节 = 一个折叠块：点标题收起、状态记进 localStorage；标题右侧是这一节的
+  **整体开关**（`sections[].toggle`：AO 是强度写 0、阴影是预算写 0、其余是 bool 写 false）。
+  关掉时子项禁用但不消失，再打开回到**关之前那一档**（不是回出厂值）；只有总开关、没有子项的
+  「调色」不画折角。子项里 `MSAA`、`阴影贴图上限` 这类"几选一"用下拉（滑杆会拖出 1536 这种不在
+  2 的幂上的值，库还得回头 snap），`AO 强度`/`辉光开关` 这类分组开关只在标题上出现一次。
   **槽位参数**按基底由 `describe().materialParams[基底]` 裁剪（六类 × 29 项）。
   其中「纹样贴图叠加层」是**产品级**的一层（下拉 + 强度 + 逐项工艺量 + 三个姿态开关）：
   **逐项参数按种类给**（`describe().overlayParams[种类]`，照 legacy 的面板）：板条有板长/板宽/
@@ -212,6 +247,7 @@ Actor 不进 `stats.meshes/triangles`（那是 IR 的账），但会进 draw cal
 ## 目录
 
 ```
+index.html 静态站入口（页面索引；dev 下访问根路径也是它）
 pages/     四个页面（一页一用例）
 scenes/    IR 数据（M1-3 起）
 baseline/  views.json（机位契约）；*.png 为临时基线，不入库

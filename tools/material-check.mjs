@@ -33,19 +33,39 @@ try {
   await page.waitForFunction(() => window.__dbg?.objects?.length > 0, { timeout: 90000 });
 
   /* ── 左面板：由 describe() 生成，页面不写死 ── */
-  const panel = await page.evaluate(() => ({
-    rows: document.querySelectorAll('#panelBody .row').length,
-    groups: [...document.querySelectorAll('#panelBody .grp')].map((g) => g.textContent),
-    expected: window.__dbg.describe().params.filter((p) => p.scope === 'render' && p.type !== 'enum').length,
-    caps: window.__dbg.describe().capabilities,
-    baseCount: Object.keys(window.__dbg.describe().baseParams).length,
-  }));
+  const panel = await page.evaluate(() => {
+    const d = window.__dbg.describe();
+    const render = d.params.filter((p) => p.scope === 'render' && p.type !== 'enum');
+    /* 布尔型的总开关在标题行上，不在 .secbody 里 —— 它是参数，但不是一行 */
+    const boolToggles = new Set(d.sections.filter((s) => s.toggle).map((s) => s.toggle.key));
+    return {
+      rows: document.querySelectorAll('#panelBody .row').length,
+      /* 每一节报：标题 + 是否有总开关 + 子项数。面板结构必须能由 schema 推出来 */
+      secs: [...document.querySelectorAll('#panelBody .sec')].map((s) => ({
+        label: s.querySelector('.seclab')?.textContent,
+        hasTog: !!s.querySelector('.sectog input'),
+        rows: s.querySelectorAll('.secbody .row').length,
+      })),
+      schemaSecs: d.sections.map((s) => ({
+        label: s.label,
+        hasTog: !!s.toggle,
+        rows: render.filter((p) => p.section === s.key
+          && !(p.type === 'bool' && boolToggles.has(p.key))).length,
+      })),
+      expected: render.length - [...boolToggles].filter(
+        (k) => render.some((p) => p.key === k && p.type === 'bool'),
+      ).length,
+      caps: d.capabilities,
+      baseCount: Object.keys(d.baseParams).length,
+    };
+  });
   assert.equal(panel.rows, panel.expected, `面板项数 ${panel.rows} ≠ describe 的 ${panel.expected}`);
-  assert.deepEqual(panel.groups, ['即时生效', '需要重建 pass']);
+  /* 大项一一对应：顺序、标题、有没有总开关、子项数，全都要和 describe() 对得上 */
+  assert.deepEqual(panel.secs, panel.schemaSecs, '面板的大项结构与 describe().sections 不一致');
   assert.equal(panel.caps.patch, 1, 'describe() 没上报 patch 能力');
   assert.ok(panel.baseCount >= 6, `baseParams 太少：${panel.baseCount}`);
 
-  /* 折叠 */
+  /* 整卡折叠 */
   await page.click('#panelHead');
   assert.equal(await page.evaluate(() => document.getElementById('panel').classList.contains('collapsed')), true);
   await page.click('#panelHead');
@@ -261,7 +281,8 @@ try {
   assert.equal(cleared.overlay.visible, false, '取消选中后高亮没隐藏');
 
   assert.deepEqual(errors, [], `页面错误：${errors.join('; ')}`);
-  console.log(`[panel] ok  ${panel.rows} 项 · 基底 ${panel.baseCount}`);
+  console.log(`[panel] ok  ${panel.secs.length} 节 / ${panel.rows} 项 · `
+    + `开关 ${panel.secs.filter((s) => s.hasTog).length} 个 · 基底 ${panel.baseCount}`);
   console.log(`[mat] ok  槽位 ${card.slots} · rebuilds ${before.rebuilds}→${afterParam.rebuilds} · 材质 ${before.materials}→${afterMat.stats.materials}`);
 } finally {
   await browser.close();

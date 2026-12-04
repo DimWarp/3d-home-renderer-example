@@ -1,0 +1,160 @@
+# 把示例工程构建成静态站，发布到 GitHub Pages。
+#
+# 这个仓库不能单独构建：`package.json` 里库是 `file:../3d-home-renderer`
+# 的同级目录依赖（开发时两个仓库并排放）。干净机器上没有那个目录，
+# 所以 CI 里先把库 clone 到同级位置、装上依赖、`npm run build` 出 `dist`，
+# 再装示例的依赖。示例用的是库的 `dist/*.js`，tsc 产物即可，不需要跑库的测试。
+#
+# 库和示例是两个 GitHub 仓库，库是公开的，匿名 clone 即可：
+#   https://github.com/DimWarp/3d-home-renderer
+# 同源仓库还有个好处：示例吃了一记「库接口变了」的时候，改完两边一起推就行，
+# 不跨平台。
+#
+# 构建产物要满足页面的运行时约定（见 pages/showroom.js）：
+#   fetch('../scenes/showroom.json')  ·  ASSET_ROOT = '../assets/'
+# 即产物里必须有与 `pages/` 同级的 scenes/ 与 assets/。Vite 看不见这种
+# 运行时字符串，由 vite.config.js 里的 copy-runtime-assets 插件负责搬。
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+    inputs:
+      lib_ref:
+        description: '库的分支/标签/SHA（留空 = master）'
+        required: false
+        default: ''
+      site_base:
+        description: '资源前缀（留空 = /<仓库名>/；部署到 <user>.github.io 根域名站时填 /）'
+        required: false
+        default: ''
+
+# Pages 部署需要这两个权限：写 pages、拿 OIDC 令牌
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 同一分支的多次推送只保留最后一次，避免旧构建覆盖新构建
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 库在 GitHub 上的位置。公开仓库，匿名 https clone 即可。
+  LIB_REPO: https://github.com/DimWarp/3d-home-renderer.git
+  # 项目页挂在 <user>.github.io/<repo>/ 子路径下，资源前缀必须跟着变。
+  # 用仓库名推断而不是写死，改名后不会静默 404；
+  # 手动触发时可覆盖（<user>.github.io 这种根域名站要填 /）。
+  SITE_BASE: ${{ inputs.site_base || format('/{0}/', github.event.repository.name) }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # 先 checkout 再 clone 库：checkout 会清理自己的目标目录，
+      # 放在前面就不会碰到随后 clone 进来的库。
+      - name: 取示例源码
+        uses: actions/checkout@v4
+        with:
+          path: example
+
+      - name: "取库源码（示例的 file: 依赖指向上级目录）"
+        # 两个仓库放在同一个 workspace 下的并列目录：
+        #   $GITHUB_WORKSPACE/3d-home-renderer   ← 库
+        #   $GITHUB_WORKSPACE/example            ← 示例（工作目录）
+        # 这样 example/package.json 里的 `file:../3d-home-renderer` 正好命中。
+        #
+        # 用 actions/checkout 而不是 `git clone` 是因为还得指定 ref：
+        # 想在示例里试库的某个分支/SHA，手动触发时填一下就行，不用改文件。
+        # 只用 depth 1 的话拿不到任意 SHA，所以 depth 给 0（库自己很小）。
+        run: |
+          echo "库：$LIB_REPO @ ${LIB_REF:-master}"
+          for i in 1 2 3; do
+            git clone --quiet --branch "${LIB_REF:-master}" "$LIB_REPO" "$GITHUB_WORKSPACE/3d-home-renderer" && exit 0
+            echo "clone 失败，第 $i 次重试…"
+            rm -rf "$GITHUB_WORKSPACE/3d-home-renderer"
+            sleep 5
+          done
+          echo "::error::无法 clone 库仓库 $LIB_REPO（ref: ${LIB_REF:-master}）"
+          exit 1
+        env:
+          LIB_REF: ${{ inputs.lib_ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            example/package-lock.json
+            3d-home-renderer/package-lock.json
+
+      - name: 安装并构建库
+        working-directory: 3d-home-renderer
+        run: |
+          npm ci
+          npm run build
+          test -f dist/index.js
+
+      # 示例要的是库的**新接口**（describe().sections 驱动左侧面板），
+      # 但 CI 拉的库是 GitHub 上的 master，可能落后于示例的期望。
+      # 版本对不上时构建照样成功、页面却在运行时崩（`q.sections is not iterable`），
+      # 这种"绿着上线、白屏交付"必须在这里拦住。
+      - name: 校验库接口版本
+        working-directory: 3d-home-renderer
+        run: |
+          set -euo pipefail
+          if ! grep -q 'sections' dist/query/describe.d.ts 2>/dev/null; then
+            echo "::error::库产物缺少 describe().sections —— 示例的面板依赖它。"
+            echo "库 HEAD：$(git rev-parse --short HEAD) @ ${LIB_REF:-master}"
+            echo "请先把库的新提交推到 DimWarp/3d-home-renderer，再重新运行本工作流。"
+            exit 1
+          fi
+          echo "库接口 ✓ sections"
+        env:
+          LIB_REF: ${{ inputs.lib_ref }}
+
+      - name: 安装示例依赖
+        working-directory: example
+        run: npm ci
+
+      - name: 构建示例
+        working-directory: example
+        run: npm run build
+
+      - name: 校验产物
+        working-directory: example
+        run: |
+          set -euo pipefail
+          D=.cache/dist
+          # 三个入口页
+          test -f "$D/index.html"
+          test -f "$D/pages/showroom.html"
+          test -f "$D/pages/interior.html"
+          # 页面运行时 fetch 的场景
+          test -f "$D/scenes/showroom.json"
+          test -f "$D/scenes/room.json"
+          # 场景引用的模型：一个都没有说明资产没搬进来
+          n=$(find "$D/assets" -name '*.glb' | wc -l)
+          echo "产物内 GLB：$n 个"
+          test "$n" -ge 1
+          # 子路径前缀必须真的写进 HTML，否则线上 JS 全部 404
+          grep -q "$SITE_BASE" "$D/pages/showroom.html"
+          echo "base 前缀：$SITE_BASE ✓"
+          du -sh "$D"
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: example/.cache/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

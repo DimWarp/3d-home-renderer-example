@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D Home Renderer · 示例</title>
+<link rel="icon" href="data:,">
+<style>
+  :root{color-scheme:dark}
+  html,body{margin:0;min-height:100%;background:#0a0c11;color:#e8ecf4;
+    font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif}
+  main{max-width:720px;margin:0 auto;padding:64px 24px}
+  h1{font-size:22px;font-weight:600;letter-spacing:.3px;margin:0 0 6px}
+  .sub{color:#8f9bad;font-size:13px;line-height:1.8;margin:0 0 32px}
+  .sub code{background:#141a24;border:1px solid #232c3a;border-radius:4px;padding:1px 5px;
+    font-size:12px;color:#aebdd2}
+  a.card{display:block;padding:16px 18px;margin:0 0 12px;text-decoration:none;
+    background:rgba(16,21,29,.86);border:1px solid rgba(120,150,200,.2);border-radius:10px;
+    transition:border-color .15s,background .15s}
+  a.card:hover{border-color:rgba(120,150,200,.5);background:rgba(22,29,40,.95)}
+  a.card h2{font-size:15px;font-weight:600;margin:0 0 5px;color:#dbe3f0}
+  a.card p{margin:0;font-size:12.5px;line-height:1.7;color:#8f9bad}
+  .tag{display:inline-block;font-size:11px;color:#7f9ac4;border:1px solid #2c3a52;
+    border-radius:999px;padding:1px 8px;margin-left:8px;vertical-align:1px}
+  footer{margin-top:36px;padding-top:16px;border-top:1px solid #1d242f;
+    font-size:12px;line-height:1.9;color:#67738a}
+  footer a{color:#7f9ac4;text-decoration:none}
+  footer a:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+<main>
+  <h1>3D Home Renderer · 示例</h1>
+  <p class="sub">
+    家装实时渲染库的演示与验收页面。所有渲染参数由库的
+    <code>describe()</code> 生成，页面本身不写滑杆表。
+  </p>
+
+  <a class="card" href="./pages/showroom.html">
+    <h2>showroom<span class="tag">主演示</span></h2>
+    <p>客厅场景 + 左侧渲染参数面板（按特征大项分节，每节带总开关），
+       含材质、纹样、整体凹凸、环境与相机视图的完整控制。</p>
+  </a>
+
+  <a class="card" href="./pages/interior.html">
+    <h2>interior<span class="tag">对照页</span></h2>
+    <p>按 describe() 全量铺开的参数列表，用来核对库暴露的每一项是否都能落地，
+       也是与 legacy 版本做像素对比的基准页。</p>
+  </a>
+
+  <footer>
+    库：<a href="https://github.com/DimWarp/3d-home-renderer">github.com/DimWarp/3d-home-renderer</a><br>
+    示例：<a href="https://github.com/DimWarp/3d-home-renderer-example">github.com/DimWarp/3d-home-renderer-example</a><br>
+    静态站为纯前端产物：场景编辑的「保存到本地」接口只在本地 <code>vite dev</code> 下生效。
+  </footer>
+</main>
+</body>
+</html>

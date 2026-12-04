@@ -15,7 +15,7 @@
   .hide{display:none !important}
 
   /* ── 左侧：场景级渲染参数（可折叠，内容由 describe() 生成） ── */
-  #panel{position:fixed;left:14px;top:14px;width:252px;z-index:7;
+  #panel{position:fixed;left:14px;top:14px;width:268px;z-index:7;
     background:rgba(13,17,24,.84);border:1px solid rgba(120,150,200,.22);border-radius:10px;
     box-shadow:0 10px 28px rgba(0,0,0,.45);backdrop-filter:blur(8px);overflow:hidden}
   #panelHead{display:flex;align-items:center;gap:6px;width:100%;box-sizing:border-box;
@@ -28,19 +28,54 @@
      HUD 是 5 行等宽文本 + 性能分段两行 ≈ 155px，加底部 10、面板顶部 14、头部 34。 */
   #panelBody{padding:2px 12px 11px;max-height:calc(100vh - 250px);overflow:auto}
   #panel.collapsed #panelBody{display:none}
-  #panelBody .row{display:grid;grid-template-columns:82px 1fr 40px;align-items:center;
+  #panelBody .row{display:grid;grid-template-columns:78px 1fr 40px;align-items:center;
     gap:6px;margin:5px 0;font-size:11px;color:#b9c6d8}
-  #panelBody .row.dis{opacity:.35}
+  #panelBody .row.dis{opacity:.32}
+  #panelBody .row.dis input,#panelBody .row.dis select{cursor:not-allowed}
   #panelBody .row > span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #panelBody .row input[type=range]{width:100%;accent-color:#5b8ff0;height:14px}
   #panelBody .row .val{text-align:right;color:#8fa1b8;font-variant-numeric:tabular-nums}
   #panelBody .row.chk{grid-template-columns:1fr}
   #panelBody .row.chk label{display:flex;align-items:center;gap:6px;cursor:pointer}
-  #panelBody .row.vec{grid-template-columns:82px 1fr}
+  /* 三联数字（辉光强度/半径/阈值）：标签独占一行，三个框吃满宽度 ——
+     并排时标签一长（"强度 / 半径 / 阈值"）就会把数字挤成 "0.2€" */
+  #panelBody .row.vec{grid-template-columns:1fr;gap:3px}
+  #panelBody .row.vec > span{color:#8fa0b8}
   #panelBody .vec3{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
   #panelBody input[type=number]{width:100%;box-sizing:border-box;background:#111722;
     border:1px solid #33405a;border-radius:4px;color:#e8ecf4;padding:1px 3px;font-size:11px}
   #panelBody .grp{margin:9px 0 2px;font-size:10px;color:#6f7d92;letter-spacing:.6px}
+
+  /* ── 渲染参数的大项：一节一个折叠块，标题右侧一个总开关 ──
+     标题整行可点（折叠），右侧勾选框自己 `stopPropagation`，点开关不会顺手收起。
+     关掉的节整体压暗、子项禁用（refreshDeps 里落 disabled），一眼能看出"这一节没在跑"。 */
+  #panelBody .sec{margin:6px 0 0;border-top:1px solid rgba(120,150,200,.13);padding-top:5px}
+  #panelBody .sec:first-child{border-top:0;padding-top:0;margin-top:2px}
+  #panelBody .sechd{display:flex;align-items:center;gap:5px;padding:2px 0;cursor:pointer;
+    user-select:none;font-size:11px;color:#c3cfe2}
+  #panelBody .sechd:hover{color:#e8eef8}
+  #panelBody .sec .caret{color:#8b99ad;font-size:10px;line-height:1;transition:transform .15s;
+    flex:none;display:inline-block}
+  /* 只有总开关的一节：标题行不再有折角，视觉上就是一条开关行 */
+  #panelBody .sec.flat .sechd{padding:2px 0 1px 15px}
+  /* 子项缩进一个箭头的宽度：层次靠对齐说，不靠再加一条线 */
+  #panelBody .secbody{padding-left:15px}
+  #panelBody .sec.collapsed .caret{transform:rotate(-90deg)}
+  #panelBody .sec .seclab{flex:1;min-width:0;white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis;letter-spacing:.2px}
+  #panelBody .sec.off .seclab{color:#7a879b}
+  #panelBody .secbody{padding-bottom:2px}
+  #panelBody .sec.collapsed .secbody{display:none}
+  /* 总开关：自绘方框 + 「开 / 关」两个字的实时标签（关闭时文字也变灰） */
+  #panelBody .sectog{flex:none;display:flex;align-items:center;gap:4px;cursor:pointer;
+    font-weight:400;font-size:9.5px;color:#9fb6d4;letter-spacing:0}
+  #panelBody .sectog.off{color:#6f7d92}
+  #panelBody .sectog input{appearance:none;-webkit-appearance:none;width:12px;height:12px;
+    margin:0;border:1px solid #3a4860;border-radius:3px;background:#111722;cursor:pointer;
+    position:relative}
+  #panelBody .sectog input:checked{background:#5b8ff0;border-color:#5b8ff0}
+  #panelBody .sectog input:checked::after{content:'';position:absolute;left:2px;top:-1px;
+    width:4px;height:8px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
   /* 场景文件块：导入 GLB / 保存回本地 */
   #panelBody .ed{margin:2px 0 6px}
   #panelBody .edgrp{margin:2px 0 4px;font-size:10px;color:#6f7d92;letter-spacing:.6px}

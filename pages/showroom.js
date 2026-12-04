@@ -1080,84 +1080,172 @@ document.getElementById('panelHead').addEventListener('click', () => {
 });
 
 const caps = renderer.describe();
-/* 只按"即时生效 / 需要重建"分两段：schema 的顺序是语义顺序（管线→画质→材质），
-   直接渲染会在中间插出第二个"即时生效"标题。sort 是稳定的，段内顺序不动。 */
-const renderParams = caps.params
-  .filter((p) => p.scope === 'render' && p.type !== 'enum')
-  .sort((a, b) => (a.affects === 'uniform' ? 0 : 1) - (b.affects === 'uniform' ? 0 : 1));
+/* 参数按**大项**（`describe().sections`）分组：一节 = 一个特性（AO / 阴影 / 辉光…），
+   标题右侧是这一节的总开关，点标题折叠。以前按"即时生效 / 需要重建"分两段，
+   结果 AO 半径和阴影预算挤在同一个筐里 —— 那是**代价**的分类，不是特性的分类。 */
+const renderParams = caps.params.filter((p) => p.scope === 'render' && p.type !== 'enum');
 const paramState = Object.fromEntries(renderParams.map(
   (p) => [p.key, Array.isArray(p.def) ? [...p.def] : p.def],
 ));
 const paramRows = new Map();
+/* 每一节的折叠态；记忆在 localStorage 里，刷新后保持 */
+const SEC_STORE = 'showroom.sections';
+let secOpen = {};
+try { secOpen = JSON.parse(localStorage.getItem(SEC_STORE) ?? '{}') ?? {}; } catch { secOpen = {}; }
+const saveSec = () => {
+  try { localStorage.setItem(SEC_STORE, JSON.stringify(secOpen)); } catch { /* 隐私模式 */ }
+};
+
 const fmtNum = (v) => (typeof v === 'number' && !Number.isInteger(v) ? v.toFixed(2) : String(v));
+
+/* ── 大项总开关 ────────────────────────────────────────────────────────
+ * 值由库定义（`sections[].toggle`：bool 的关 = false，强度的关 = 0），页面不自己挑
+ * "哪个参数算开关"。关掉时把原值记下来，再打开就回到刚才那一档 —— 关一下再开
+ * 发现强度回到默认值，比没有开关更糟。
+ * 关掉只写一个参数：AO 写强度 0（摘 pass）、阴影写预算 0（所有灯不投影）。
+ */
+const toggleSlot = new Map();     // section.key -> { input, body }
+const lastOn = new Map();         // section.key -> 关掉之前的值
+
+const secIsOn = (sec) => {
+  if (!sec.toggle) return true;
+  const v = paramState[sec.toggle.key];
+  return typeof sec.toggle.off === 'boolean'
+    ? v !== sec.toggle.off
+    : Number(v) > Number(sec.toggle.off);
+};
+
+/** 每节的子项是否可点：这一节开着 + 参数自己的 requires 满足 */
+const rowEnabled = (p) => {
+  const sec = caps.sections.find((s) => s.key === p.section);
+  if (sec && !secIsOn(sec)) return false;
+  return !p.requires || p.requires.every((k) => {
+    const v = paramState[k];
+    return typeof v === 'boolean' ? v : Number(v) > 0;
+  });
+};
 
 const refreshDeps = () => {
   for (const p of renderParams) {
-    const ok = !p.requires || p.requires.every((k) => {
-      const v = paramState[k];
-      return typeof v === 'boolean' ? v : Number(v) > 0;
-    });
     const row = paramRows.get(p.key);
     if (!row) continue;
+    const ok = rowEnabled(p);
     row.classList.toggle('dis', !ok);
-    const inp = row.querySelector('input');
-    if (inp) inp.disabled = !ok;
+    /* 一行可能有多个控件（辉光的三联数字就是三个）：只禁第一个的话，
+       整节关掉以后还能接着拖后两个 */
+    for (const el of row.querySelectorAll('input, select')) el.disabled = !ok;
   }
 };
 
 /* 面板项分两类：管线（setPipeline）与画质（setQuality）。
    两边都有校验，页面不替库决定 clamp —— 传原值、让库告警。 */
+/** 把一行的控件值刷成 paramState（总开关改写参数时，滑杆不能还停在旧值上） */
+const syncRowValue = (p) => {
+  const row = paramRows.get(p.key);
+  if (!row) return;
+  const v = paramState[p.key];
+  if (p.type === 'bool') {
+    const cb = row.querySelector('input[type=checkbox]');
+    if (cb) cb.checked = Boolean(v);
+  } else if (p.type === 'vec3') {
+    [...row.querySelectorAll('input')].forEach((inp, i) => { inp.value = fmtNum(v[i]); });
+  } else if (isSelect(p)) {
+    const sel = row.querySelector('select');
+    if (sel) sel.value = String(v);
+  } else {
+    const range = row.querySelector('input');
+    const val = row.querySelector('.val');
+    if (range) range.value = String(v);
+    if (val) val.textContent = fmtNum(Number(v)) + (p.unit ?? '');
+  }
+};
+
 const applyParam = (p, value) => {
   paramState[p.key] = value;
   const key = p.key.replace(/^(pipeline|quality)\./, '');
   if (p.key.startsWith('quality.')) renderer.setQuality({ [key]: value });
   else renderer.setPipeline({ [key]: value });
+  syncRowValue(p);
+  syncToggles();          // 改的可能正是某节的总开关（bool / 强度型都算）
   refreshDeps();
+};
+
+/** 把每个总开关的勾选态刷成当前值（外部改了参数时也要对得上） */
+const syncToggles = () => {
+  for (const sec of caps.sections) {
+    const slot = toggleSlot.get(sec.key);
+    if (!slot) continue;
+    const on = secIsOn(sec);
+    slot.input.checked = on;
+    slot.wrap.classList.toggle('off', !on);
+    const tx = slot.wrap.querySelector('span');
+    if (tx) tx.textContent = on ? '开' : '关';
+  }
+};
+
+/** 写一个总开关：关 → 记下原值再写 off；开 → 回到关之前那一档（没有就回默认） */
+const setSection = (sec, on) => {
+  if (!sec.toggle) return;
+  const p = renderParams.find((x) => x.key === sec.toggle.key);
+  if (!p) return;
+  if (!on) {
+    if (secIsOn(sec)) lastOn.set(sec.key, paramState[p.key]);
+  }
+  const back = lastOn.get(sec.key);
+  const value = on
+    ? (back !== undefined && back !== sec.toggle.off ? back : p.def)
+    : sec.toggle.off;
+  if (value === paramState[p.key]) { syncToggles(); refreshDeps(); return; }
+  applyParam(p, value);
 };
 
 /* `type:'int'` 且给了 options 的项是"几选一"（MSAA、阴影贴图边长），
    用下拉而不是滑杆：滑杆会产生 1536 这种不在 2 的幂上的值，库还得回头 snap。 */
 const isSelect = (p) => p.type === 'int' && Array.isArray(p.options) && p.options.length > 0;
 
-let lastGroup = '';
-for (const p of renderParams) {
-  const group = p.affects === 'uniform' ? '即时生效' : '需要重建 pass';
-  if (group !== lastGroup) {
-    lastGroup = group;
-    const head = document.createElement('div');
-    head.className = 'grp';
-    head.textContent = group;
-    panelBody.appendChild(head);
-  }
-  const row = document.createElement('div');
+const rowHtml = (p) => {
   if (p.type === 'bool') {
-    row.className = 'row chk';
-    row.innerHTML = `<label><input type="checkbox"><span>${p.label}</span></label>`;
+    return { cls: 'row chk', html: `<label><input type="checkbox"><span>${p.label}</span></label>` };
+  }
+  if (p.type === 'vec3') {
+    return { cls: 'row vec', html: `<span title="${p.label}">${p.label}</span><div class="vec3">${[0, 1, 2]
+      .map((i) => `<input type="number" step="0.01" data-i="${i}">`).join('')}</div>` };
+  }
+  if (isSelect(p)) {
+    return { cls: 'row', html: `<span title="${p.label}">${p.label}</span><select>${p.options
+      .map((o) => `<option value="${o}">${o}</option>`).join('')}</select><span class="val"></span>` };
+  }
+  return { cls: 'row', html: `<span title="${p.label}">${p.label}</span><input type="range" min="${p.min ?? 0}" `
+    + `max="${p.max ?? 1}" step="${p.step ?? 0.01}"><span class="val"></span>` };
+};
+
+/** 布尔型的"本节总开关"由标题上的勾选框承担，行内不再画第二个 */
+const isBoolToggle = (p) => p.type === 'bool'
+  && caps.sections.some((sec) => sec.toggle?.key === p.key);
+
+const buildRow = (p) => {
+  const { cls, html } = rowHtml(p);
+  const row = document.createElement('div');
+  row.className = cls;
+  row.innerHTML = html;
+  if (p.type === 'bool') {
     const cb = row.querySelector('input');
+    if (!cb) return row;                 // 总开关那行只有文字
     cb.checked = Boolean(paramState[p.key]);
     cb.addEventListener('change', () => applyParam(p, cb.checked));
   } else if (p.type === 'vec3') {
-    row.className = 'row vec';
-    row.innerHTML = `<span title="${p.label}">${p.label}</span><div class="vec3">${[0, 1, 2]
-      .map((i) => `<input type="number" step="0.01" data-i="${i}">`).join('')}</div>`;
     const inputs = [...row.querySelectorAll('input')];
     inputs.forEach((inp, i) => {
       inp.value = fmtNum(paramState[p.key][i]);
-      inp.addEventListener('change', () => {
-        applyParam(p, inputs.map((x) => Number(x.value)));
-      });
+      inp.addEventListener('change', () => applyParam(p, inputs.map((x) => Number(x.value))));
     });
   } else if (isSelect(p)) {
-    row.className = 'row';
-    row.innerHTML = `<span title="${p.label}">${p.label}</span><select>${p.options
-      .map((o) => `<option value="${o}"${String(paramState[p.key]) === o ? ' selected' : ''}>${o}</option>`)
-      .join('')}</select><span class="val"></span>`;
     const sel = row.querySelector('select');
+    sel.value = String(paramState[p.key]);
+    const val = row.querySelector('.val');
+    if (val) val.textContent = '';
     sel.addEventListener('change', () => applyParam(p, Number(sel.value)));
   } else {
-    row.className = 'row';
-    row.innerHTML = `<span title="${p.label}">${p.label}</span><input type="range" min="${p.min ?? 0}" `
-      + `max="${p.max ?? 1}" step="${p.step ?? 0.01}"><span class="val"></span>`;
     const range = row.querySelector('input');
     const val = row.querySelector('.val');
     range.value = String(paramState[p.key]);
@@ -1172,9 +1260,65 @@ for (const p of renderParams) {
       if (p.affects !== 'uniform') applyParam(p, Number(range.value));
     });
   }
-  paramRows.set(p.key, row);
-  panelBody.appendChild(row);
+  return row;
+};
+
+/* 按 sections 顺序建折叠节；没有 section 的参数（以后新加的）收进"其他"，
+   不至于悄悄从面板上消失 */
+const secOrder = [...caps.sections];
+const orphans = renderParams.filter((p) => !secOrder.some((s) => s.key === p.section));
+if (orphans.length) secOrder.push({ key: '__other', label: '其他' });
+
+for (const sec of secOrder) {
+  const own = renderParams.filter((p) => p.section === sec.key
+    || (sec.key === '__other' && !p.section));
+  if (!own.length) continue;
+  /* 只有总开关本身的一节（调色）没有子项可折：标题行就是全部，别给一个点了没反应的箭头 */
+  const rows = own.filter((p) => !isBoolToggle(p));
+  const flat = rows.length === 0;
+
+  const open = secOpen[sec.key] !== false;   // 缺省展开
+  const wrap = document.createElement('div');
+  wrap.className = 'sec' + (flat ? ' flat' : '') + (open ? '' : ' collapsed');
+  const hd = document.createElement('div');
+  hd.className = 'sechd';
+  hd.innerHTML = (flat ? '' : '<span class="caret">▾</span>')
+    + `<span class="seclab">${sec.label}</span>`;
+  const body = document.createElement('div');
+  body.className = 'secbody';
+
+  if (sec.toggle) {
+    /* 总开关：自绘小方框（和参数行的勾选同一套观感），点它不折叠 */
+    const tog = document.createElement('label');
+    tog.className = 'sectog';
+    tog.title = '整节开关';
+    tog.innerHTML = '<input type="checkbox"><span>开</span>';
+    const inp = tog.querySelector('input');
+    inp.addEventListener('click', (e) => e.stopPropagation());
+    inp.addEventListener('change', () => setSection(sec, inp.checked));
+    /* 勾选态与「开 / 关」文字都由 syncToggles 统一刷，这里只登记 */
+    tog.addEventListener('click', (e) => e.stopPropagation());
+    hd.appendChild(tog);
+    toggleSlot.set(sec.key, { input: inp, wrap: tog });
+  }
+
+  if (!flat) {
+    hd.addEventListener('click', () => {
+      const collapsed = wrap.classList.toggle('collapsed');
+      secOpen[sec.key] = !collapsed;
+      saveSec();
+    });
+  }
+  wrap.append(hd, body);
+  panelBody.appendChild(wrap);
+
+  for (const p of rows) {
+    const row = buildRow(p);
+    paramRows.set(p.key, row);
+    body.appendChild(row);
+  }
 }
+syncToggles();
 refreshDeps();
 
 /* ── 自适应像素比（`quality.dprCap`）────────────────────────────────────
