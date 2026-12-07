@@ -188,8 +188,13 @@ export function curveAt(h, curve) {
 const ROW = (label, inner) => `<div class="lrow"><span class="llab">${label}</span>${inner}</div>`;
 const num = (k, v, step = 0.01, min = -Infinity, max = Infinity) =>
   `<input type="number" data-param="${k}" value="${round(v, 4)}" step="${step}" min="${min}" max="${max}">`;
-const vec = (k, v, step = 0.01) => `<span class="lvec">${
-  ['x', 'y', 'z'].map((a, i) => `<input type="number" data-param="${k}" data-axis="${i}" value="${round(v[i], 4)}" step="${step}" title="${a}">`).join('')
+/** 三轴向量；传 locks 时在每个输入框旁边放一个锁定勾选框（只给位置用） */
+const vec = (k, v, step = 0.01, locks = null) => `<span class="lvec">${
+  ['x', 'y', 'z'].map((a, i) => `<span class="laxis">`
+    + `<input type="number" data-param="${k}" data-axis="${i}" value="${round(v[i], 4)}" step="${step}"`
+    + ` title="${a}${locks?.[i] ? '（已锁定）' : ''}"${locks?.[i] ? ' disabled' : ''}>`
+    + (locks ? `<label class="lck" title="锁定 ${a} 位置"><input type="checkbox" data-lock-axis="${i}"${locks[i] ? ' checked' : ''}>锁</label>` : '')
+    + '</span>').join('')
 }</span>`;
 /** 面光的宽 / 长：两个数字，标签写清楚是哪两个轴 */
 const vec2 = (k, v, step = 0.01, labels = ['x', 'y']) => `<span class="lvec">${
@@ -219,6 +224,8 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
   let hover = null;
 
   const slotSpec = (slot) => spec.lights.slots[slot] ?? null;
+  /** 逐轴位置锁：存在场景文件的灯槽上，重开页面还在 */
+  const locksOf = (slot) => [0, 1, 2].map((i) => slotSpec(slot)?.lockPos?.[i] === true);
   /** 常驻补光：冷色 + 远距离的 point，和场景装配里认的是同一口径 */
   const kindOf = (slot) => {
     const s = slotSpec(slot);
@@ -382,10 +389,10 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
       <b class="lnow" title="乘上曲线之后此刻的实际亮度">此刻 ${round(intensityOf(selected), 2)}</b>`));
     if (has('color')) rows.push(ROW('颜色', `<input type="color" data-param="color" value="${v.color}">`));
     /* 投影是逐灯开关：关掉这盏灯就不做那趟深度渲染，没有全局预算替用户做选择。
-       只有 sun/spot 的 fields 里有它（由库给，页面不抄类型表）。 */
+       sun/spot/point 的 fields 里有它（由库给，页面不抄类型表）；点光是 6 遍 cube map，更贵。 */
     if (has('shadow')) rows.push(ROW('投影', `<label class="lcheck"><input type="checkbox"
       data-param="shadow" data-bool="1" ${v.shadow ? 'checked' : ''}>投出阴影</label>`));
-    if (has('pos')) rows.push(ROW('位置', vec('pos', v.pos ?? [0, 0, 0])));
+    if (has('pos')) rows.push(ROW('位置', vec('pos', v.pos ?? [0, 0, 0], 0.01, locksOf(selected))));
     rows.push(`<div class="lsec">${LIGHT_NAMES[d.type] ?? d.type}参数</div>`);
     /* 面光：宽/长是 RectAreaLight 自己的 width/height；三轴旋转是欧拉角（度），
        聚光没有 Z 轴——拿掉靶点，直接用 [rx, ry] 控制朝向。 */
@@ -476,6 +483,7 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
     inputs.forEach((inp, axis) => {
       inp.addEventListener('pointerdown', (e) => {
         if (e.button !== 0) return;
+        if (key === 'pos' && locksOf(selected)[axis]) return;
         const d = describeSlot(selected);
         /* 库口径是弧度，数字框是度数：拖动全过程都在"显示单位"里算，
            只在写回 setLights 的那一步换算一次。 */
@@ -519,6 +527,17 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
     el.querySelector('[data-param="type"]')?.addEventListener('change', (e) => {
       if (selected != null) onTypeChange?.(selected, e.target.value);
     });
+    /* 位置锁：改的是场景文件里的灯槽，卡片重建后勾选状态仍在。 */
+    for (const box of el.querySelectorAll('[data-lock-axis]')) {
+      box.addEventListener('change', () => {
+        const st = slotSpec(selected);
+        if (!st) return;
+        const next = locksOf(selected);
+        next[Number(box.dataset.lockAxis)] = box.checked;
+        st.lockPos = next;
+        render();
+      });
+    }
     for (const input of el.querySelectorAll('[data-param]')) {
       const key = input.dataset.param;
       if (key === 'type') continue;   /* 下拉走上面的 change，不能当数值滑杆处理 */
@@ -542,6 +561,7 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
         if (key === 'color') return commit({ color: input.value });
         if (key === 'shadow') return commit({ shadow: input.checked });
         if (input.dataset.axis !== undefined && (key === 'pos' || key === 'rot' || key === 'size')) {
+          if (key === 'pos' && locksOf(selected)[Number(input.dataset.axis)]) return;
           const d = describeSlot(selected);
           const cur = d?.value[key] ?? [0, 0, 0];
           const next = [...cur];
@@ -726,8 +746,10 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
   const refreshPos = (pos) => {
     if (selected == null) return;
     const write = (key, v) => {
+      const locks = key === 'pos' ? locksOf(selected) : [false, false, false];
       const inputs = el.querySelectorAll(`[data-param="${key}"][data-axis]`);
       inputs.forEach((input, i) => {
+        if (locks[i]) return;
         const next = String(round(v[i], 4));
         if (input.value !== next) input.value = next;
       });
@@ -753,6 +775,8 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
     applyAt,
     dragTo,
     refreshPos,
+    /** 给视口拖动用：当前选中灯的三轴位置锁 */
+    locks: (slot = selected) => locksOf(slot),
     /** 拖完了：落盘 + 把卡片上的数字刷新一遍 */
     endDrag() {
       onPersist?.();
@@ -779,6 +803,7 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
       slots: [...state.entries()].map(([slot, st]) => ({
         slot,
         type: st.type,
+        lockPos: locksOf(slot),
         base: round(st.base, 3),
         points: st.curve.points.length,
         fit: round(st.curve.fit, 2),

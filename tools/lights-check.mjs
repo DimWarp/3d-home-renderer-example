@@ -40,6 +40,19 @@ for (let i = 0; i < segs(sphere); i++) {
   assert.ok(Math.abs(Math.hypot(x0, y0, z0) - 2) < 1e-6, '球线框半径不对');
   assert.ok(Math.abs(Math.hypot(x1, y1, z1) - 2) < 1e-6, '球线框半径不对');
 }
+/* 8 条经线 = 8 条从北极到南极的半圆。早先按"完整大圆"画了 8 圈，
+   看起来是 16 条经线；这里钉住半圆口径，防止又改回去。 */
+const azimuths = new Set();
+for (let k = 0; k < 8; k++) {
+  const off = k * 24 * 6;
+  assert.ok(Math.abs(sphere[off + 2] - 2) < 1e-6, `第 ${k} 条经线没从北极出发`);
+  assert.ok(Math.abs(sphere[off + 23 * 6 + 5] + 2) < 1e-6, `第 ${k} 条经线没到南极`);
+  const x = sphere[off + 3];
+  const y = sphere[off + 4];
+  assert.ok(x * x + y * y > 1e-6, `第 ${k} 条经线贴着极轴，没有方位角`);
+  azimuths.add(Math.round(Math.atan2(y, x) * 1e6));
+}
+assert.equal(azimuths.size, 8, '8 条经线应落在 8 个不同方位角上（不是 8 个完整大圆 = 16 条）');
 /* 赤道在 z=0；每条经线都过两极（±r）。不投影到地面，灯高不参与计算。 */
 const equator = sphere.slice(8 * 24 * 6);
 assert.equal(segs(equator), 32, '赤道段数不对');

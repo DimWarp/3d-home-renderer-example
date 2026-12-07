@@ -62,6 +62,8 @@ try {
     assert.ok(spot.fields.some((f) => f.key === 'rot'), '锥光必须有 XY 旋转');
     assert.ok(!spot.fields.some((f) => f.key === 'target'), '靶点不该再出现在可编辑字段里');
   }
+  const point = lights.find((l) => l.type === 'point');
+  if (point) assert.ok(point.fields.some((f) => f.key === 'shadow'), '点光也要有投出阴影勾选项');
   assert.ok(lights.every((l) => l.fields.every((f) => f.key !== 'type')),
     '类型不可运行时改，不该出现在字段里');
 
@@ -84,6 +86,16 @@ try {
   }));
   assert.ok(cardRows.rows.includes('亮度') && cardRows.rows.includes('位置'), `卡片缺控件：${cardRows.rows}`);
   assert.equal(cardRows.curve, true, '卡片里没有曲线画布');
+
+  /* 位置锁：每轴一个勾选框；锁上后输入框禁用，取消后恢复。 */
+  assert.equal(await page.evaluate(() => document.querySelectorAll('#lampCard [data-lock-axis]').length), 3,
+    '位置三轴旁边要有锁定勾选框');
+  await page.click('#lampCard [data-lock-axis="0"]');
+  await sleep(120);
+  assert.equal(await page.evaluate(() => document.querySelector('#lampCard input[data-param="pos"][data-axis="0"]').disabled),
+    true, '锁住 X 后输入框应该禁用');
+  await page.click('#lampCard [data-lock-axis="0"]');
+  await sleep(120);
 
   /* 设置亮度：拖滑杆到 20 → 灯上的强度必须是 20×曲线(22点)=20，而**场景文件里存的也是设置值** */
   await page.evaluate((slot) => {
@@ -196,21 +208,22 @@ try {
     };
   }, lampSlot);
 
-  const moved = Math.abs(after.pos[0] - before.pos[0]) + Math.abs(after.pos[2] - before.pos[2]);
+  /* Z-up：水平拖动平面是 XY，高度是第三个分量 */
+  const moved = Math.abs(after.pos[0] - before.pos[0]) + Math.abs(after.pos[1] - before.pos[1]);
   assert.ok(moved > 0.05, `拖动灯没有改位置：${JSON.stringify(before.pos)} → ${JSON.stringify(after.pos)}`);
-  assert.ok(Math.abs(after.pos[1] - before.pos[1]) < 1e-6, `水平拖动把灯的高度改了：${after.pos[1]}`);
+  assert.ok(Math.abs(after.pos[2] - before.pos[2]) < 1e-6, `水平拖动把灯的高度改了：${after.pos[2]}`);
   /* 拖动过程中：光源实体必须已经跟过去了（不能等松手才更新） */
   assert.ok(midDrag.gizmo,
     `拖动中找不到光源实体（light:${lampSlot}）`);
-  const gizmoLead = Math.abs(midDrag.gizmo[0] - midDrag.live[0]) + Math.abs(midDrag.gizmo[2] - midDrag.live[2]);
+  const gizmoLead = Math.abs(midDrag.gizmo[0] - midDrag.live[0]) + Math.abs(midDrag.gizmo[1] - midDrag.live[1]);
   assert.ok(gizmoLead < 1e-6,
     `拖动中光源实体没跟着走：灯 ${JSON.stringify(midDrag.live.map((v) => +v.toFixed(3)))}`
     + ` / 实体 ${JSON.stringify(midDrag.gizmo.map((v) => +v.toFixed(3)))}`);
   /* 卡片上的"米"数字也要实时跟着（不是松手才变） */
   assert.ok(Math.abs(midDrag.inputs[0] - midDrag.live[0]) < 1e-3
-    && Math.abs(midDrag.inputs[2] - midDrag.live[2]) < 1e-3,
+    && Math.abs(midDrag.inputs[1] - midDrag.live[1]) < 1e-3,
     `拖动中卡片上的位置数字没跟上：输入框 ${JSON.stringify(midDrag.inputs)} / 灯 ${JSON.stringify(midDrag.live)}`);
-  assert.ok(Math.abs(after.inputs[0] - after.pos[0]) < 1e-3,
+  assert.ok(after.inputs.every((v, i) => Math.abs(v - after.pos[i]) < 1e-3),
     `松手后卡片数字与实际位置不一致：${JSON.stringify(after.inputs)} vs ${JSON.stringify(after.pos)}`);
   if (before.rot) {
     /* 朝向由 rot 决定：拖灯只改 pos，不该顺手改变它 */
@@ -241,7 +254,8 @@ try {
   const scrubDx = afterScrub.pos[0] - beforeScrub[0];
   assert.ok(Math.abs(scrubDx - 0.4) < 0.06,
     `拖动位置输入框没按 1px=1cm 走：位移 ${scrubDx.toFixed(3)}m（期望 0.4）`);
-  assert.ok(Math.abs(afterScrub.pos[1] - beforeScrub[1]) < 1e-6, '拖第一个轴把高度也改了');
+  assert.ok(Math.abs(afterScrub.pos[1] - beforeScrub[1]) < 1e-6
+    && Math.abs(afterScrub.pos[2] - beforeScrub[2]) < 1e-6, '拖 X 不该顺手动到 Y 或高度 Z');
   assert.ok(Math.abs(Number(afterScrub.input) - afterScrub.pos[0]) < 1e-3,
     `拖动后输入框数字与实际不一致：${afterScrub.input} vs ${afterScrub.pos[0]}`);
 

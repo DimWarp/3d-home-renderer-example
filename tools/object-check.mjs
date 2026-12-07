@@ -29,9 +29,16 @@ try {
   await page.waitForFunction(() => window.__dbg?.objects?.length > 0, { timeout: 90000 });
 
   /* 先制造一批"还没保存"的编辑：拖动/缩放/旋转 + 槽材质 + 整件覆盖 */
+  await page.evaluate(() => window.__dbg.select('rug'));
+  assert.equal(await page.evaluate(() => document.querySelectorAll('#posRow [data-lock-axis]').length), 3,
+    '物件平移三轴旁边要有锁定勾选框');
+  await page.click('#posRow [data-lock-axis="0"]');
+  assert.equal(await page.evaluate(() => document.querySelector('#posRow input[data-axis="x"]').disabled), true,
+    '锁住 X 后输入框应该禁用');
+  await page.click('#posRow [data-lock-axis="0"]');
+
   await page.evaluate(() => {
     const d = window.__dbg;
-    d.select('rug');
     const set = (sel, value) => {
       const el = document.querySelector(sel);
       if (!el) throw new Error(`找不到控件 ${sel}`);

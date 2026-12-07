@@ -164,7 +164,8 @@
   #lampCard .lrow input[type=number]:focus{cursor:text}
   #lampCard .lrow input[type=color]{width:44px;height:22px;padding:0;border:0;background:none}
   #lampCard .lvec{display:flex;gap:4px;flex:1}
-  #lampCard .lvec input{width:100%}
+  #lampCard .laxis{flex:1;min-width:0;display:flex;align-items:center;gap:2px}
+  #lampCard .laxis input[type=number]{width:100%;min-width:0}
   #lampCard .lnow{margin-left:auto;color:#ffd678;font-size:11px;white-space:nowrap}
   #lampCard .lval{width:52px;text-align:right;color:#a9b6c8;font-size:11px}
   #lampCard .lsec{display:flex;align-items:baseline;gap:8px;margin:10px 0 4px;
@@ -177,8 +178,12 @@
   #lampCard .lhint2{color:#8b98ad;font-size:11px}
   #lampCard .uni{display:flex;align-items:center;gap:6px}
   #lampCard .uni b{font-weight:400;color:#cbd6e6;white-space:nowrap}
-  #lampCard .llock{padding:4px 0 0}
-  #lampCard .lvec input{width:52px}
+  /* 位置三轴右边的「锁」：勾上后输入框禁用，画面拖动也跳过这一轴 */
+  #lampCard .laxis input[type=number]{width:52px}
+  #lampCard .laxis input[type=number]:disabled{opacity:.4;cursor:not-allowed;background:rgba(255,255,255,.03)}
+  #lampCard .lck{display:flex;align-items:center;gap:1px;flex:none;color:#9fb6d4;
+    font-size:10px;cursor:pointer;user-select:none}
+  #lampCard .lck input{width:11px;height:11px;margin:0;accent-color:#e6c46a;cursor:pointer}
 
   #card{position:fixed;right:16px;top:16px;width:288px;z-index:7;
     /* 底部留出 60px 给右下角的「复制相机视角」，卡片再长也不压住它
@@ -279,6 +284,12 @@
     font-variant-numeric:tabular-nums}
   #card .scale input:focus{outline:none;border-color:#5b8ff0}
   #card .scale input.dragging{cursor:ew-resize;user-select:none;background:#0d1320}
+  /* 平移行多一列「锁」：锁住的轴不能输入、不能在框内拖动，画面拖动也跳过它 */
+  #card .scale.lockrow{grid-template-columns:12px 1fr 18px 12px 1fr 18px 12px 1fr 18px}
+  #card .scale .lck{display:flex;align-items:center;gap:1px;color:#9fb6d4;
+    font-size:10px;cursor:pointer;user-select:none}
+  #card .scale .lck input{width:11px;height:11px;margin:0;accent-color:#5b8ff0;cursor:pointer}
+  #card .scale input[type=number]:disabled{opacity:.4;cursor:not-allowed;background:#0c1118}
   #card .uni{display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:400;
     font-size:10px;color:#9fb6d4;letter-spacing:0;white-space:nowrap}
   #card .uni input{accent-color:#5b8ff0;margin:0}

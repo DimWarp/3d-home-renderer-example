@@ -3328,6 +3328,8 @@ const rotEdit = new Map();
 const scaleBaseOf = (item) => scaleBase.get(item.id) ?? [1, 1, 1];
 const posBaseOf = (item) => posBase.get(item.id) ?? [0, 0, 0];
 const rotBaseOf = (item) => rotBase.get(item.id) ?? [0, 0, 0];
+/** 逐轴位置锁：场景文件里的 `lockPos`，缺省三轴都开放 */
+const posLocksOf = (item) => [0, 1, 2].map((i) => item?.lockPos?.[i] === true);
 
 const eulerDeg = (q) => {
   const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
@@ -3361,8 +3363,11 @@ const applyTransform = (item, proxy, kind, vals) => {
     ...t.rot.map((v) => v * Math.PI / 180), 'XYZ',
   ));
   const s = new THREE.Vector3(...t.scale);
-  if (kind === 'pos') p.set(...vals);
-  else if (kind === 'rot') {
+  if (kind === 'pos') {
+    /* 锁住的轴保持原值：面板输入 / 框内拖动 / 重置都走这里，一处挡住就够了 */
+    const locks = posLocksOf(item);
+    p.set(...vals.map((v, i) => (locks[i] ? t.pos[i] : v)));
+  } else if (kind === 'rot') {
     const deg = vals.map(round4);
     rotEdit.set(item.id, deg);            // 写权威角度，下次读回原样
     qScene.setFromEuler(new THREE.Euler(...deg.map((v) => v * Math.PI / 180), 'XYZ'));
@@ -3375,23 +3380,29 @@ const applyTransform = (item, proxy, kind, vals) => {
 };
 
 /**
- * 通用三轴输入绑定（平移 / 旋转共用）：框内左右拖动实时调 + 直接输入，
- * 三个轴都是 unlocked —— 场景里被渲染画面拖动限制的轴，面板里照样能改。
+ * 通用三轴输入绑定（平移 / 旋转共用）：框内左右拖动实时调 + 直接输入。
+ * `withLocks` 只给平移用：每轴旁边一个勾选框，锁住后输入、框内拖动、重置都改不动它。
  */
-function bindVecInputs(item, proxy, { rowId, resetId, kind, base, perPx, digits, clamp }) {
+function bindVecInputs(item, proxy, { rowId, resetId, kind, base, perPx, digits, clamp, withLocks = false }) {
   const row = cardEl.querySelector(`#${rowId}`);
   if (!row) return;
   const inputs = [...row.querySelectorAll('input[data-axis]')];
+  const lockBoxes = [...row.querySelectorAll('input[data-lock-axis]')];
   const resetBtn = cardEl.querySelector(`#${resetId}`);
+  const locksOf = () => (withLocks ? posLocksOf(item) : [false, false, false]);
   let dragInput = null;
   const same = (a, b) => Math.abs(a - b) < 1e-4;
 
   const read = () => readTransform(proxy, item)[kind];
   const show = (vals) => {
+    const locks = locksOf();
     inputs.forEach((inp, i) => {
+      inp.disabled = locks[i];
+      inp.title = locks[i] ? '已锁定：取消旁边的锁才能改' : inp.title.replace(/（已锁定.*$/, '');
       if (document.activeElement === inp && inp !== dragInput) return;   // 打字中别抢
       inp.value = vals[i].toFixed(digits);
     });
+    lockBoxes.forEach((box, i) => { box.checked = locks[i]; });
     if (resetBtn) resetBtn.disabled = vals.every((v, i) => same(v, base[i]));
     const t = readTransform(proxy);
     if (posEl) posEl.textContent = fmtPos(proxy.matrix.toArray());
@@ -3406,7 +3417,7 @@ function bindVecInputs(item, proxy, { rowId, resetId, kind, base, perPx, digits,
 
   inputs.forEach((inp, i) => {
     inp.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || locksOf()[i]) return;
       const startX = e.clientX;
       const v0 = read()[i];
       let moved = false;
@@ -3433,11 +3444,21 @@ function bindVecInputs(item, proxy, { rowId, resetId, kind, base, perPx, digits,
       inp.addEventListener('pointercancel', up, { once: true });
     });
     inp.addEventListener('change', () => {
+      if (locksOf()[i]) { show(read()); return; }
       const v = Number(inp.value);
       if (!Number.isFinite(v)) { show(read()); return; }
       const next = read();
       next[i] = clamp ? clamp(v) : round4(v);
       apply(next);
+    });
+  });
+  lockBoxes.forEach((box, i) => {
+    box.addEventListener('change', () => {
+      const next = locksOf();
+      next[i] = box.checked;
+      item.lockPos = next;
+      /* 锁住的轴要立刻挡住输入；同时把当前值写回去，避免刚才打进去的数留在框里 */
+      show(read());
     });
   });
   resetBtn?.addEventListener('click', () => {
@@ -3451,7 +3472,7 @@ function bindVecInputs(item, proxy, { rowId, resetId, kind, base, perPx, digits,
 }
 
 const wirePosition = (item, proxy) => bindVecInputs(item, proxy, {
-  rowId: 'posRow', resetId: 'posReset', kind: 'pos',
+  rowId: 'posRow', resetId: 'posReset', kind: 'pos', withLocks: true,
   base: posBaseOf(item), perPx: 0.01, digits: 2,
 });
 
@@ -3675,10 +3696,10 @@ function renderCard() {
       <span class="ax">Z</span><input type="number" step="0.01" min="0.01" data-axis="z" title="按住左右拖动实时调，也可以直接输入">
     </div>
     <div class="sect">平移<b><button class="rbtn" id="posReset" type="button" title="回到场景文件里记的位置">重置</button></b></div>
-    <div class="scale" id="posRow">
-      <span class="ax">X</span><input type="number" step="0.01" data-axis="x" title="米；按住左右拖动实时调（1px=0.01m）">
-      <span class="ax">Y</span><input type="number" step="0.01" data-axis="y" title="米；面板三轴全开放，画面拖动仍限制在水平面">
-      <span class="ax">Z</span><input type="number" step="0.01" data-axis="z" title="米；按住左右拖动实时调（1px=0.01m）">
+    <div class="scale lockrow" id="posRow">
+      <span class="ax">X</span><input type="number" step="0.01" data-axis="x" title="米；按住左右拖动实时调（1px=0.01m）"><label class="lck" title="锁定 X 位置"><input type="checkbox" data-lock-axis="0">锁</label>
+      <span class="ax">Y</span><input type="number" step="0.01" data-axis="y" title="米；按住左右拖动实时调（1px=0.01m）"><label class="lck" title="锁定 Y 位置"><input type="checkbox" data-lock-axis="1">锁</label>
+      <span class="ax">Z</span><input type="number" step="0.01" data-axis="z" title="米；按住左右拖动实时调（1px=0.01m）"><label class="lck" title="锁定 Z 位置"><input type="checkbox" data-lock-axis="2">锁</label>
     </div>
     <div class="sect">旋转<b><button class="rbtn" id="rotZ90" type="button" title="沿场景 Z 轴（竖直轴）从上方看顺时针转 90°">Z旋转90</button><button class="rbtn" id="rotReset" type="button" title="回到场景文件里记的旋转">重置</button></b></div>
     <div class="scale" id="rotRow">
@@ -4084,6 +4105,7 @@ async function addLight() {
       color: '#ffd2a1',
       intensity: 5,
       pos: [p[0], p[1], 2.2],
+      lockPos: [false, false, false],
       distance: 4.5,
       decay: 2,
     });
@@ -4132,10 +4154,14 @@ async function changeLightType(slot, type) {
       type,
       color: old.color ?? '#ffffff',
       intensity: old.intensity ?? 5,
+      /* 位置锁是用户意图，不随灯型切换丢掉 */
+      ...(old.lockPos ? { lockPos: [...old.lockPos] } : {}),
       ...(old.mood ? { mood: old.mood } : {}),
     };
     if (type === 'point') {
       next.pos = pos;
+      /* 点光现在也能投影；从聚光换过来时保留用户的投影意愿，别偷偷改掉 */
+      next.shadow = old.shadow === true;
       next.distance = old.distance ?? 5;
       next.decay = old.decay ?? 2;
     } else if (type === 'spot') {
@@ -4143,7 +4169,7 @@ async function changeLightType(slot, type) {
       /* 朝向只由 XY 旋转量控制；旧场景留下 target 就换算一次，之后不再写 target */
       next.rot = old.rot ? old.rot.slice(0, 2)
         : (old.target ? rotFromTarget(pos, old.target) : [0, 0]);
-      /* 只有 spot 能投影；从 point 换过来默认为关，别凭空多一趟深度渲染 */
+      /* 投影意愿跟着走；从面光换过来时 old.shadow 不存在，默认关 */
       next.shadow = old.shadow === true;
       next.angle = old.angle ?? Math.PI / 6;
       next.penumbra = old.penumbra ?? 0.4;
@@ -4185,7 +4211,10 @@ function startLampDrag(e, slot) {
   const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -pos[2]);
   const hit = planeHit(e, plane);
   if (!hit) return;
-  lampDrag = { slot, plane, startPoint: hit, startPos: [...pos] };
+  lampDrag = {
+    slot, plane, startPoint: hit, startPos: [...pos],
+    locks: lampEditor?.locks(slot) ?? [false, false, false], startClientY: e.clientY,
+  };
   controls.enabled = false;
   canvas.setPointerCapture(e.pointerId);
   e.stopPropagation();
@@ -4194,6 +4223,8 @@ let drag = null;
 let pointerMode = null;      // 'camera' | 'drag'
 let press = null;            // 按下后的"预备"状态：还没超过阈值，不知是拖还是点
 const DRAG_THRESHOLD = 3;    // 位移超过 3px 才算拖动；松手没超过 = 单击（选中）
+/** X/Y 都锁住时给一条纯竖直拖动通道：屏幕往上 1px = 抬高 1cm */
+const VERTICAL_PER_PX = 0.01;
 
 const setRay = (e) => {
   const r = canvas.getBoundingClientRect();
@@ -4241,6 +4272,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (!raycaster.ray.intersectPlane(plane, startPoint)) return;
   press = {
     id: proxy.name, mode: 'object', proxy, startMatrix, startPoint, plane,
+    locks: posLocksOf(itemsById.get(proxy.name)),
     x: e.clientX, y: e.clientY, moved: false,
   };
   controls.enabled = false;               // 拖动物体时相机不转（松手恢复）
@@ -4252,9 +4284,20 @@ canvas.addEventListener('pointermove', (e) => {
   if (lampDrag) {
     const p = planeHit(e, lampDrag.plane);
     if (p) {
+      /* Z-up：水平拖动平面是 XY，第二个分量才是场景 Y（旧代码误用 p.z，
+         而它在平面上恒为常量，所以只能左右拖）。 */
       const dx = p.x - lampDrag.startPoint.x;
-      const dz = p.z - lampDrag.startPoint.z;
-      const pos = [lampDrag.startPos[0] + dx, lampDrag.startPos[1], lampDrag.startPos[2] + dz];
+      const dy = p.y - lampDrag.startPoint.y;
+      const locks = lampDrag.locks;
+      /* X/Y 都锁住就没有水平自由度：把屏幕竖直位移换成 Z 的移动。
+         只锁其中一个时仍沿剩下的那个水平轴拖，Z 保持原位。 */
+      const dz = locks[0] && locks[1] && !locks[2]
+        ? -(e.clientY - lampDrag.startClientY) * VERTICAL_PER_PX : 0;
+      const pos = [
+        locks[0] ? lampDrag.startPos[0] : lampDrag.startPos[0] + dx,
+        locks[1] ? lampDrag.startPos[1] : lampDrag.startPos[1] + dy,
+        locks[2] ? lampDrag.startPos[2] : lampDrag.startPos[2] + dz,
+      ];
       /* 只拖位置：聚光朝向由 rot 决定，库会把派生 target 一起平移 */
       lampEditor?.dragTo(lampDrag.slot, pos);
       /* 把图上那盏灯和卡片上的数字一起挪过去：拖的时候"画到哪就是哪" */
@@ -4289,7 +4332,15 @@ canvas.addEventListener('pointermove', (e) => {
   const hit = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(drag.plane, hit)) return;
   const delta = hit.sub(drag.startPoint);
-  const m = new THREE.Matrix4().makeTranslation(delta.x, 0, delta.z).multiply(drag.startMatrix);
+  /* 场景是 Z-up：水平拖动平面是 XY，delta 的第二个分量才是 scene 的 Y。
+     之前误用了 delta.z，而它恒为 0 —— 顺手按 Z-up 口径修正。 */
+  const locks = drag.locks ?? [false, false, false];
+  const dx = locks[0] ? 0 : delta.x;
+  const dy = locks[1] ? 0 : delta.y;
+  /* X/Y 都锁住时水平面内已经无处可走：给一条纯竖直拖动通道。 */
+  const dz = locks[0] && locks[1] && !locks[2]
+    ? -(e.clientY - drag.y) * VERTICAL_PER_PX : 0;
+  const m = new THREE.Matrix4().makeTranslation(dx, dy, dz).multiply(drag.startMatrix);
   drag.proxy.matrix.copy(m);
   /* 拾取代理不在场景图里，没人替它更新矩阵 —— 只写 matrix 的话，
      matrixWorld 会一直停在拖动前的位置，松手后射线仍打旧位置

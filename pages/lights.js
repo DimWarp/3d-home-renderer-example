@@ -70,8 +70,11 @@ export function ringPositions(r, z = 0, segs = RING_SEGS) {
 }
 
 /**
- * 点光的"包围圈"：8 条经线（每条都是过两极的完整大圆）+ 1 条赤道，全部以
- * 灯为原点、半径 = distance。Z-up：极轴是世界 +Z，赤道在 XY 平面。
+ * 点光的"包围圈"：8 条经线（每条从北极到南极，是一条半圆）+ 1 条赤道，
+ * 全部以灯为原点、半径 = distance。Z-up：极轴是世界 +Z，赤道在 XY 平面。
+ *
+ * 注意别画成"完整大圆"：一条大圆同时经过一对相对的经线（东 0° 和西 180°），
+ * 8 个大圆看着就是 16 条经线。这里按方位角均分画 8 条半圆，才是真的 8 条。
  *
  * 和以前"把衰减半径投影到地板上的圆"彻底分开：这里不做 sqrt(d²−h²)，
  * 灯抬高/降低时球跟着走，半径始终是用户滑杆上那个米数。
@@ -79,12 +82,12 @@ export function ringPositions(r, z = 0, segs = RING_SEGS) {
 export function spherePositions(r, meridians = MERIDIANS, segs = MERIDIAN_SEGS) {
   const out = [];
   for (let k = 0; k < meridians; k++) {
-    const phi = (k / meridians) * Math.PI;    // 半圈一条大圆：φ 与 φ+π 是同一条
+    const phi = (k / meridians) * Math.PI * 2;
     const cx = Math.cos(phi) * r;
     const cy = Math.sin(phi) * r;
     for (let i = 0; i < segs; i++) {
-      const t0 = (i / segs) * Math.PI * 2;
-      const t1 = ((i + 1) / segs) * Math.PI * 2;
+      const t0 = (i / segs) * Math.PI;
+      const t1 = ((i + 1) / segs) * Math.PI;
       out.push(
         cx * Math.sin(t0), cy * Math.sin(t0), r * Math.cos(t0),
         cx * Math.sin(t1), cy * Math.sin(t1), r * Math.cos(t1),
