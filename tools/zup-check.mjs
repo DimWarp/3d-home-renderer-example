@@ -3,8 +3,7 @@
  *
  * 断言：
  *   · 场景文件 up:'z'，地板 pos.z 为高度、墙面维度的 z 是高度
- *   · 每个物件的库矩阵与"原 Y-up 场景 matrixOf"逐位一致（画面不变）
- *   · 灯 pos / shadowFocus / fog.box 在库里是 Y-up（高度在 y）
+ *   · 库本身就是原生 Z-up：物件矩阵 / 灯 pos / shadowFocus / fog.box 与场景同坐标
  *   · 面板平移 Z 改高度、画面拖动锁高度
  *
  * 纯页面内验证，仓库文件零改动。用法：node tools/zup-check.mjs [url]
@@ -48,14 +47,13 @@ try {
   assert.ok(r.wallSize[2] > 2, `场景墙面尺寸 (w,h,d) 的 d=z 应是高度，实际 ${r.wallSize}`);
   assert.equal(r.warnings, 0, `装配告警：${r.warnings}`);
 
-  /* 场景 (x,y,z) → 库 (x,z,-y)：sofa 场景 [-3.3,1.6,0] → 库 [-3.3,0,-1.6] */
-  assert.ok(Math.abs(r.sofaMatrixPos[0] - r.sofaPos[0]) < 1e-6);
-  assert.ok(Math.abs(r.sofaMatrixPos[1] - r.sofaPos[2]) < 1e-6,
-    `库高度(y) 应等于场景高度(z)：${r.sofaMatrixPos}`);
-  assert.ok(Math.abs(r.sofaMatrixPos[2] + r.sofaPos[1]) < 1e-6,
-    `库 z 应等于场景 -y：${r.sofaMatrixPos}`);
+  /* 库原生 Z-up：场景 (x,y,z) 原样进库，不再有 (x,z,-y) 的换轴 */
+  for (let i = 0; i < 3; i++) {
+    assert.ok(Math.abs(r.sofaMatrixPos[i] - r.sofaPos[i]) < 1e-6,
+      `库矩阵第 ${i} 轴应与场景一致：${r.sofaMatrixPos} vs ${r.sofaPos}`);
+  }
 
-  /* 面板 Z = 场景高度：改 Z 后库矩阵 y 跟着变 */
+  /* 面板 Z = 场景高度：改 Z 后库矩阵 z 跟着变 */
   await page.evaluate(() => {
     const d = window.__dbg;
     d.select('sofa');
@@ -63,10 +61,10 @@ try {
     inp.value = '1.2';
     inp.dispatchEvent(new Event('change', { bubbles: true }));
   });
-  const h = await page.evaluate(() => window.__dbg.proxyCenter('sofa')[1]);
-  assert.ok(Math.abs(h - 1.2) < 1e-6, `面板 Z=1.2 应让库高度 y=1.2，实际 ${h}`);
+  const h = await page.evaluate(() => window.__dbg.proxyCenter('sofa')[2]);
+  assert.ok(Math.abs(h - 1.2) < 1e-6, `面板 Z=1.2 应让库高度 z=1.2，实际 ${h}`);
 
-  /* 灯光/雾在库里是 Y-up：高度在 y */
+  /* 灯光/雾在库里也是原生 Z-up：高度在 z */
   const lg = await page.evaluate(() => {
     const ir = window.__dbg.ir;
     return {
@@ -75,12 +73,12 @@ try {
       fogBox: ir.atmosphere.fog.box,
     };
   });
-  assert.ok(lg.point && lg.point[1] > 1, `点光源库高度应在 y，实际 ${lg.point}`);
-  assert.ok(lg.focus && lg.focus[1] > 0, `shadowFocus 库高度应在 y，实际 ${lg.focus}`);
-  assert.ok(lg.fogBox && lg.fogBox[0][1] === 0, `雾盒库高度应从 y=0 起，实际 ${lg.fogBox?.[0]}`);
+  assert.ok(lg.point && lg.point[2] > 1, `点光源高度应在 z，实际 ${lg.point}`);
+  assert.ok(lg.focus && lg.focus[2] > 0, `shadowFocus 高度应在 z，实际 ${lg.focus}`);
+  assert.ok(lg.fogBox && lg.fogBox[0][2] === 0, `雾盒高度应从 z=0 起，实际 ${lg.fogBox?.[0]}`);
 
   assert.deepEqual(errors, [], `页面报错：${errors.join(' | ')}`);
-  console.log('[zup] ok  场景 z=高度 · 库矩阵换算正确 · 面板 Z 控高度 · 灯/雾库口径一致');
+  console.log('[zup] ok  场景 z=高度 · 库矩阵与场景同坐标 · 面板 Z 控高度 · 灯/雾库口径一致');
 } finally {
   await browser.close();
 }

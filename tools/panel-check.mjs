@@ -142,15 +142,9 @@ try {
   assert.equal(aoOn.tog, true);
   for (const r of aoOn.rows) assert.equal(r.dis, false, `打开 AO 后「${r.label}」仍禁用`);
 
-  /* ── 2. 强度型总开关（阴影）：预算 0 = 所有投影灯不投影 ── */
-  const shadowBefore = await val('shadowLights');
-  assert.ok(shadowBefore > 0, '阴影出厂应该是开的');
-  await clickTog('阴影');
-  await sleep(500);
-  assert.equal(await val('shadowLights'), 0, '关阴影应该把投影灯预算写 0');
-  for (const r of (await at('阴影')).rows) {
-    assert.equal(r.allDisabled, true, `关阴影后「${r.label}」的控件没全部禁用`);
-  }
+  /* ── 2. 阴影没有整节总开关：投不投影是每盏灯自己的事 ── */
+  assert.equal((await at('阴影')).tog, null, '阴影不该再有总开关');
+  assert.equal(await val('shadowLights'), undefined, '全局「可投影灯数」应该已经移除');
   /* 辉光：强度/半径/阈值是三个独立滑杆（不是三联数字框），整节关掉时三个都得禁 */
   await clickTog('辉光');
   await sleep(400);
@@ -163,11 +157,8 @@ try {
   }
   await clickTog('辉光');
   await sleep(400);
-  await clickTog('阴影');
-  await sleep(500);
-  assert.equal(await val('shadowLights'), shadowBefore, '再打开应回到原来的预算');
 
-  /* ── 3. bool 型总开关（辉光 / 雾）：写 false，且行内不再重复一个勾选框 ── */
+  /* ── 3. bool 型总开关（雾 / 景深）：写 false，且行内不再重复一个勾选框 ── */
   assert.equal(await val('bloomOn'), true, '辉光出厂是开的');
   const bloom = await at('辉光');
   assert.equal(bloom.rows.some((r) => r.label === '辉光'), false,
@@ -196,10 +187,10 @@ try {
   for (const r of dof.rows) assert.equal(r.allDisabled, true, `景深关着，「${r.label}」不该可点`);
 
   /* ── 4. 折叠：点标题收起；点开关不该顺手收起 ── */
-  await clickTog('阴影');
+  await clickTog('辉光');
   await sleep(300);
-  assert.equal((await at('阴影')).collapsed, false, '点开关把这一节收起来了');
-  await clickTog('阴影');           // 还原
+  assert.equal((await at('辉光')).collapsed, false, '点开关把这一节收起来了');
+  await clickTog('辉光');           // 还原
   await sleep(300);
 
   await clickHead('辉光');

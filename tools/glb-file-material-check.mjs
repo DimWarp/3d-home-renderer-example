@@ -129,8 +129,9 @@ try {
     const d = window.__dbg;
     d.controls.enableDamping = false;
     d.controls.enabled = false;
-    d.camera.position.set(c[0] - 0.9, 1.5, c[2] + 2.4);
-    d.controls.target.set(c[0], 1.0, c[2]);
+    /* 世界是 Z-up（与场景同坐标）：相机退到物件 -Y 一侧、高度 1.5m */
+    d.camera.position.set(c[0] - 0.9, c[1] - 2.4, 1.5);
+    d.controls.target.set(c[0], c[1], 1.0);
     d.controls.update();
     d.camera.updateMatrixWorld(true);
   }, tgt.center);
@@ -141,8 +142,14 @@ try {
     const d = window.__dbg;
     const item = d.ir.items.find((i) => i.id === id);
     const bounds = d.assets[item.asset].bounds;
-    /* 代理的 matrix 是库口径（列主序），和 item.matrix 同一套 */
+    /* 代理的 matrix 是世界矩阵（Z-up，列主序），和 item.matrix 同一套；
+       资产 bounds 是**资产坐标**（GLB 是 glTF 的 Y-up），要先乘库对 up:'y' 做的
+       同一个换轴（绕 X +90°）才是世界里的包围盒 —— 漏了它屏幕框会差 90°，
+       取样框落到别的东西上，纯色基准反而更高。 */
     const m = new d.THREE.Matrix4().fromArray(d.proxyMatrix(id));
+    if (d.assets[item.asset].up === 'y') {
+      m.multiply(new d.THREE.Matrix4().makeRotationX(Math.PI / 2));
+    }
     let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
     for (const cx of [bounds[0][0], bounds[1][0]]) {
       for (const cy of [bounds[0][1], bounds[1][1]]) {

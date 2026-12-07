@@ -1,12 +1,13 @@
 /**
- * 验收：光源实体（"显示光源"按钮）。
+ * 验收：光源实体（"开启光源编辑"按钮）。
  *
  * 两层：
  *   1. 几何（纯数据，不需要 WebGL）：一盏灯画成什么；
  *   2. 页面（`--page` 或给个 url）：按钮真的能开关、画的是该画的槽、图标屏幕恒定。
  *
  * 几何这一层的口径是"看得懂"：
- *   · 点光 = 米字图标（3 条穿心轴 + 8 条斜线 = 14 条半线）+ 衰减半径的水平圆环
+ *   · 点光 = 米字图标（3 条穿心轴 + 8 条斜线 = 14 条半线）+ 以灯为心的球线框
+ *     （8 条经线 × 24 段 + 赤道 32 段 = 224 段，半径 = distance，与灯高无关）
  *   · 锥光 = 顶点图标 + 真锥体（母线 + 底圈），底圈半径 = tan(半角) × 长度
  *   · 面光 = 真实矩形 + 一条法线箭头（朝 -Z，和 three 的 lookAt 同向）
  *   · 太阳 / 月亮 / 半球光 = 不画（它们没有位置）
@@ -15,8 +16,8 @@
  */
 import assert from 'node:assert/strict';
 import {
-  asteriskPositions, ringPositions, conePositions, rectPositions,
-  gizmoGeometry, gizmoWanted,
+  asteriskPositions, ringPositions, spherePositions, conePositions, rectPositions,
+  directionFromRot, rotFromTarget, gizmoGeometry, gizmoWanted,
 } from '../pages/lights.js';
 
 const segs = (arr) => arr.length / 6;
@@ -31,16 +32,29 @@ for (let i = 0; i < segs(star); i++) {
   assert.ok(Math.abs(len - 1) < 1e-6, `第 ${i} 段长度 ${len}，单位图标应为 1`);
 }
 
-/* ── 衰减半径：闭合成环 ───────────────────────────────────────────── */
-const ring = ringPositions(2, 0);
-assert.equal(segs(ring), 32, '圆环段数不对');
-for (let i = 0; i < segs(ring); i++) {
-  const [x0, y0, z0, x1, y1, z1] = ring.slice(i * 6, i * 6 + 6);
-  assert.ok(Math.abs(Math.hypot(x0, y0, z0) - 2) < 1e-6, '圆环半径不对');
-  assert.ok(Math.abs(Math.hypot(x1, y1, z1) - 2) < 1e-6, '圆环半径不对');
-  /* 相邻两点必须接上，否则环是断的 */
-  const j = (i + 1) % segs(ring);
-  assert.ok(Math.abs(ring[j * 6] - x1) < 1e-6 && Math.abs(ring[j * 6 + 2] - z1) < 1e-6, '圆环没闭合');
+/* ── 点光包围圈：8 经线 + 1 赤道，球心在灯上 ──────────────────────── */
+const sphere = spherePositions(2);
+assert.equal(segs(sphere), 8 * 24 + 32, '球线框段数不对（8 经线×24 + 赤道 32）');
+for (let i = 0; i < segs(sphere); i++) {
+  const [x0, y0, z0, x1, y1, z1] = sphere.slice(i * 6, i * 6 + 6);
+  assert.ok(Math.abs(Math.hypot(x0, y0, z0) - 2) < 1e-6, '球线框半径不对');
+  assert.ok(Math.abs(Math.hypot(x1, y1, z1) - 2) < 1e-6, '球线框半径不对');
+}
+/* 赤道在 z=0；每条经线都过两极（±r）。不投影到地面，灯高不参与计算。 */
+const equator = sphere.slice(8 * 24 * 6);
+assert.equal(segs(equator), 32, '赤道段数不对');
+for (let i = 0; i < segs(equator); i++) {
+  assert.ok(Math.abs(equator[i * 6 + 2]) < 1e-6 && Math.abs(equator[i * 6 + 5]) < 1e-6, '赤道不在 XY 平面');
+}
+assert.deepEqual(spherePositions(2, 0), ringPositions(2, 0), '经线为 0 时只剩赤道');
+
+/* ── 聚光 XY 旋转：基准 -Z，与 target 口径互逆 ─────────────────────── */
+for (const rot of [[0, 0], [0.3, -0.7], [-0.55, 1.2]]) {
+  const d = directionFromRot(rot);
+  assert.ok(Math.abs(Math.hypot(...d) - 1) < 1e-9, '方向应归一化');
+  const back = rotFromTarget([0, 0, 0], d);
+  assert.ok(Math.abs(back[0] - rot[0]) < 1e-9 && Math.abs(back[1] - rot[1]) < 1e-9,
+    `XY 旋转与方向互逆失败：${rot} → ${d} → ${back}`);
 }
 
 /* ── 锥光：底圈半径 = tan(半角) × 距离 ────────────────────────────── */
@@ -84,7 +98,12 @@ const g = {
   sun: gizmoGeometry({ type: 'sun' }),
 };
 assert.equal(segs(g.point.icon), 14);
-assert.equal(segs(g.point.range), 32, '点光要画出衰减半径');
+assert.equal(segs(g.point.range), 8 * 24 + 32, '点光要画出 8 经线 + 赤道的包围圈');
+assert.deepEqual(
+  gizmoGeometry({ type: 'point', distance: 5, pos: [0, 0, 3] }).range,
+  g.point.range,
+  '球线框不能按灯高投影成地面圆',
+);
 assert.equal(segs(g.spot.icon), 14);
 assert.equal(g.spot.radius, Math.tan((45 * Math.PI) / 180) * 2);
 assert.equal(segs(g.spot.range), 40);
@@ -95,7 +114,7 @@ assert.deepEqual(g.sun, { icon: null, range: null, radius: 0 }, '太阳不画');
 /* 没写 distance 的锥光也要有长度，否则"朝哪照"看不出来 */
 assert.ok(gizmoGeometry({ type: 'spot', angleDeg: 30 }).range.length > 0, '锥光缺 distance 时要给个默认长度');
 
-console.log('[lights] geom ok  米字 14 段交于一点 · 地面衰减环闭合 · 锥体母线/底圈 · 面光朝 -Z · 太阳不画');
+console.log('[lights] geom ok  米字 14 段交于一点 · 点光 8 经线+赤道球线框 · 锥体母线/底圈 · 面光朝 -Z · 太阳不画');
 
 /* ── 页面：按钮 / 画哪些槽 / 图标屏幕恒定 ───────────────────────────── */
 const url = process.argv[2];
@@ -123,12 +142,12 @@ if (url) {
     await page.click('#edLights');
     await new Promise((r) => setTimeout(r, 600));
     const on = await page.evaluate(() => window.__dbg.lightsGizmos());
-    assert.equal(on.visible, true, '点了"显示光源"没打开');
+    assert.equal(on.visible, true, '点了"开启光源编辑"没打开');
     assert.deepEqual(on.slots.map((s) => s.type), off.slots.map((s) => s.type));
     for (const s of on.slots) {
       if (s.type === 'point') {
         assert.equal(s.iconSegments, 14, `点光 ${s.slot} 的米字段数不对：${s.iconSegments}`);
-        assert.equal(s.rangeSegments, 32, `点光 ${s.slot} 没有画地面衰减环`);
+        assert.equal(s.rangeSegments, 8 * 24 + 32, `点光 ${s.slot} 没有画包围球线框`);
       } else if (s.type === 'spot') {
         assert.equal(s.iconSegments, 14);
         assert.equal(s.rangeSegments, 40, '锥光应画底圈 32 + 母线 8');
@@ -139,7 +158,7 @@ if (url) {
       '太阳/月亮/半球光没有位置，不该画实体');
 
     /* 按钮文案要能看出来当前是哪一档；再点一次要关掉 */
-    assert.equal(await page.evaluate(() => document.getElementById('edLights').textContent), '隐藏光源');
+    assert.equal(await page.evaluate(() => document.getElementById('edLights').textContent), '关闭光源编辑');
     await page.click('#edLights');
     await new Promise((r) => setTimeout(r, 300));
     assert.equal((await page.evaluate(() => window.__dbg.lightsGizmos())).visible, false, '再点一次没关掉');

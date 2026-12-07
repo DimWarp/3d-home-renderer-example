@@ -93,14 +93,26 @@ try {
   /* ── 2. 烘焙之后「粗糙度」仍然实时可调 ── */
   await page.evaluate(() => {
     const d = window.__dbg; d.controls.enableDamping = false;
-    d.camera.position.set(-2.2, 1.35, 1.6);
-    d.controls.target.set(-1.0, 0.0, -1.2);
+    d.camera.position.set(-2.2, -1.6, 1.35);
+    d.controls.target.set(-1.0, 1.2, 0.0);
     d.controls.update();
     d.setRender({ aoStrength: 0, fogOn: false, bloomOn: false });
     d.setRender({ dprCap: 1 });
     document.querySelectorAll('#ui,#panel,#card,#mood,#hud,#copyView').forEach((e) => { e.style.display = 'none'; });
   });
+  /* 视角文件是异步落的，只在开头摆一次机位时，两次截图可能不是同一个机位；
+     每张都重新摆一次。浮尘也在飘，同样摘掉。 */
+  const setup = () => page.evaluate(() => {
+    const d = window.__dbg;
+    d.controls.enableDamping = false;
+    d.camera.position.set(-2.2, -1.6, 1.35);
+    d.controls.target.set(-1.0, 1.2, 0.0);
+    d.controls.update();
+    const dust = d.renderer.actors.children.find((o) => o.name === 'h3d-dust');
+    if (dust) dust.visible = false;
+  });
   const shot = async () => {
+    await setup();
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     const buf = await page.screenshot({ encoding: 'base64' });
     return PNG.sync.read(Buffer.from(buf, 'base64'));

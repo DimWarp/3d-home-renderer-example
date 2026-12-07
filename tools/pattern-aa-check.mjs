@@ -33,7 +33,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** 纯地板区域（1280×720 坐标）：避开沙发、墙、地毯 */
 const RECT = [140, 360, 700, 660];
 /** 近景机位（俯看地板，整体凹凸在这一档是满强度）：用来看"跟随旋转"在缝边的表现 */
-const CLOSE_CAM = { pos: [0.873, 2.747, 3.097], target: [0.333, -0.754, 1.184] };
+const FAR_CAM = { pos: [-0.6, 1.15, 2.6], target: [-2.6, 0, -0.6] };
+const CLOSE_CAM = { pos: [0.873, -3.097, 2.747], target: [0.333, -1.184, -0.754] };
 const CLOSE_RECT = [420, 330, 900, 700];
 
 const downsample2x = (img) => {
@@ -68,10 +69,25 @@ const errorStats = (a, b, rect = RECT) => {
   };
 };
 
-const shoot = async (page, scale, path) => {
+const shoot = async (page, scale, path, cam) => {
   await page.setViewport({ width: 1280 * scale, height: 720 * scale, deviceScaleFactor: 1 });
-  await page.evaluate(() => window.__dbg.setRender({ dprCap: 1 }));
-  await sleep(1100);
+  /* 视角文件是异步落的，早先只在开头 set 一次机位时，偶尔会被后来的 applyView
+     覆盖，1x/2x 比的就不是同一幅画面（p99 会飙到 100+）。
+     所以先等视口/异步状态稳定，再在截图前一刻把机位摆回去。 */
+  await sleep(800);
+  await page.evaluate((c) => {
+    const d = window.__dbg;
+    d.controls.enableDamping = false;
+    d.camera.position.set(...c.pos);
+    d.controls.target.set(...c.target);
+    d.controls.update();
+    /* 视角/时刻的异步回调可能把灯状态改回去；截图前一刻再关一次投影 */
+    if (d.__shadowBackup?.length) {
+      d.setLights({ slots: d.__shadowBackup.map((s) => ({ slot: s.slot, shadow: false })) });
+    }
+    d.setRender({ dprCap: 1 });
+  }, cam);
+  await sleep(350);
   await page.screenshot({ path });
   return PNG.sync.read(fs.readFileSync(path));
 };
@@ -83,6 +99,9 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(url, { waitUntil: 'load', timeout: 120000 });
   await page.waitForFunction(() => window.__dbg?.objects?.length > 0, { timeout: 90000 });
+  /* 场景装配完成后视角文件还会异步落一次（相机/渲染状态）。等它落完再摆机位，
+     否则第一次截图用的是默认机位、后面才切到近景，1x/2x 比的不是同一幅画面。 */
+  await sleep(1800);
 
   await page.evaluate(() => {
     const d = window.__dbg;
@@ -97,6 +116,15 @@ try {
     /* 地毯盖住大半地板，而且它自己的贴图也在走样，干扰判断 */
     /* 地毯盖住大半地板，而且它自己的贴图也在走样 —— 不藏掉，基线的 p99 会被它抬到 4 */
     d.renderer.patch([{ op: 'visible', id: 'rug', visible: false }]);
+    /* 浮尘是随时间飘的点，1x/2x 两次截图必然不在同一位置；这一项只看纹样缝的
+       抗锯齿，把尘也摘掉，免得它把 p99 抬上去。 */
+    const dust = d.renderer.actors.children.find((o) => o.name === 'h3d-dust');
+    if (dust) dust.visible = false;
+    /* 阴影边缘的像素差远大于缝边；这一项只看缝边，整场测量期间把投影灯全关掉。
+       投影是逐灯开关了，逐盏关，测完再按备份恢复。 */
+    d.__shadowBackup = d.describe().lights
+      .filter((l) => l.castShadow).map((l) => ({ slot: l.slot, shadow: true }));
+    d.setLights({ slots: d.__shadowBackup.map((s) => ({ slot: s.slot, shadow: false })) });
     d.setRender({ dprCap: 1 });
   });
   await sleep(900);
@@ -107,8 +135,8 @@ try {
       { op: 'materialParams', id: 'floor', slot: 0, params: { overlayTexture: k } },
     ]), kind);
     await sleep(600);
-    const a = await shoot(page, 1, `.cache/aa-${label}-1x.png`);
-    const b = downsample2x(await shoot(page, 2, `.cache/aa-${label}-2x.png`));
+    const a = await shoot(page, 1, `.cache/aa-${label}-1x.png`, FAR_CAM);
+    const b = downsample2x(await shoot(page, 2, `.cache/aa-${label}-2x.png`, FAR_CAM));
     return errorStats(a, b);
   };
 
@@ -127,23 +155,25 @@ try {
     await page.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1 });
     await page.evaluate((p) => {
       const d = window.__dbg;
-      /* 阴影边缘的像素差远大于缝边，会把这条指标冲掉；这一项只看缝边，关阴影 */
-      d.setRender({ shadowLights: 0 });
+      /* 阴影在整场测量开始前已经关掉了，这里只摆机位 */
       d.camera.position.set(...p.cam.pos);
       d.controls.target.set(...p.cam.target);
       d.camera.fov = 34; d.camera.updateProjectionMatrix(); d.controls.update();
       d.renderer.patch([{ op: 'materialParams', id: 'floor', slot: 0, params: p.params }]);
     }, { cam: CLOSE_CAM, params });
     await sleep(700);
-    const a = await shoot(page, 1, `.cache/aa-close-${label}-1x.png`);
-    const b = downsample2x(await shoot(page, 2, `.cache/aa-close-${label}-2x.png`));
+    const a = await shoot(page, 1, `.cache/aa-close-${label}-1x.png`, CLOSE_CAM);
+    const b = downsample2x(await shoot(page, 2, `.cache/aa-close-${label}-2x.png`, CLOSE_CAM));
     return errorStats(a, b, CLOSE_RECT);
   };
   const HB = { overlayTexture: 'herringbone', overlayLength: 0.6, overlayWidth: 0.12, overlaySeam: 0.003 };
   const closeFollow = await closeMeasure('follow', { ...HB, overlayPose: 'followRotate' });
   const closeFlat = await closeMeasure('follow-flat', { ...HB, overlayPose: 'followRotate', unevennessAmount: 0 });
   const grainCost = +(closeFollow.mean - closeFlat.mean).toFixed(2);
-  await page.evaluate(() => window.__dbg.setRender({ shadowLights: 2 }));
+  await page.evaluate(() => {
+    const d = window.__dbg;
+    if (d.__shadowBackup?.length) d.setLights({ slots: d.__shadowBackup });
+  });
   assert.ok(grainCost <= 0.06,
     `跟随旋转让缝边多出 ${grainCost} 的像素差（≤0.06）：整体凹凸绕板心转，`
     + `噪声采样在缝上不连续 → 法线出锯齿（h3dPatFade 没生效？）`);

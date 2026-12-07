@@ -3,13 +3,13 @@
   "cam": {
     "pos": [
       5.4,
-      5,
-      9.6
+      -9.6,
+      5
     ],
     "target": [
       -1,
-      0.85,
-      0.3
+      -0.3,
+      0.85
     ],
     "fov": 34,
     "near": 0.1,
@@ -36,7 +36,6 @@
       "msaa": 0,
       "dprCap": 1,
       "shadowSize": 2048,
-      "shadowLights": 2,
       "shadowUpdateHz": 0,
       "shadowRadius": 1,
       "toneMapping": "aces",
@@ -58,7 +57,7 @@
       "shadowAlgorithm": "pcf",
       "toneA": 1,
       "toneB": 0.0245786,
-      "toneC": -9.0537e-05,
+      "toneC": -0.000090537,
       "toneD": 0.983729,
       "toneE": 0.432951,
       "toneF": 0.238081,

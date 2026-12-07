@@ -21,8 +21,8 @@ try {
   const pt = await page.evaluate(() => {
     const d = window.__dbg;
     d.controls.enableDamping = false;
-    d.camera.position.set(-0.1, 1.4, 0.4);
-    d.controls.target.set(-2.3, 0.6, -1.4);
+    d.camera.position.set(-0.1, -0.4, 1.4);
+    d.controls.target.set(-2.3, 1.4, 0.6);
     d.controls.update();
     /* project 用的是 matrixWorldInverse；不手动更新就还是旧机位，算出来的屏幕点会落空 */
     d.camera.updateMatrixWorld(true);
@@ -77,8 +77,8 @@ try {
   await page.evaluate(() => {
     const d = window.__dbg;
     d.select(null);
-    d.camera.position.set(-0.1, 1.4, 0.4);
-    d.controls.target.set(-2.3, 0.6, -1.4);
+    d.camera.position.set(-0.1, -0.4, 1.4);
+    d.controls.target.set(-2.3, 1.4, 0.6);
     d.controls.update();
     /* 射线用 matrixWorld：不刷就还在拖动后的机位上，下一次点击会打偏 */
     d.camera.updateMatrixWorld(true);
@@ -161,8 +161,8 @@ try {
      否则画面里全是墙和地板，根本不存在"空白点" */
   await page.evaluate(() => {
     const d = window.__dbg;
-    d.camera.position.set(5.4, 5, 9.6);
-    d.controls.target.set(-1, 0.85, 0.3);
+    d.camera.position.set(5.4, -9.6, 5);
+    d.controls.target.set(-1, -0.3, 0.85);
     d.controls.update();
     d.camera.updateMatrixWorld(true);
   });

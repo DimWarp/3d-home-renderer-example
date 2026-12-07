@@ -18,7 +18,7 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { HomeRenderer } from '3d-home-renderer';
 import { createMood, moodAt } from './mood.js';
-import { createLightGizmos } from './lights.js';
+import { createLightGizmos, rotFromTarget } from './lights.js';
 import { createLampEditor } from './lampedit.js';
 
 const hud = document.getElementById('hud');
@@ -80,37 +80,20 @@ function boundsOf(g) {
   return [lo, hi];
 }
 
-/* ── 场景坐标（Z-up：XY 是地面，Z 是高度）↔ 库坐标（Y-up）──────────
-   库只要求 item.matrix 是"米 + Y-up"，并自己把资产的几何绕 X -90° 转成
-   Y-up（IR.up:'z'）。所以这里给库的矩阵要先做一次同样的换轴：
-   场景 (x,y,z) → 库 (x,z,-y)。代理、线框、拾取也用库矩阵，和库 mesh 同一空间。 */
-const ZFIX = new THREE.Matrix4().makeRotationX(-Math.PI / 2);   // 场景 Z-up → 库 Y-up
-const ZFIX_INV = ZFIX.clone().invert();
-const FQ = new THREE.Quaternion().setFromRotationMatrix(ZFIX);
-const FQi = FQ.clone().invert();
+/* ── 坐标：库的世界就是场景坐标（Z-up）──────────────────────────────
+   库内部一律 Z-up（XY 是地面、Z 是高度），和场景文件同一套坐标 —— 转换层整体消失，
+   矩阵 / 灯位 / 雾盒 / 相机 / 拾取全部直接用场景坐标。
 
-/** 场景点 → 库点（列向量） */
-const toLib = (p) => new THREE.Vector3(p[0], p[2], -p[1]);
-const toLibArray = (p) => toLib(p).toArray();
-/** 库点 → 场景点：库 (x,y,z) → 场景 (x,-z,y) */
-const toSceneArray = (p) => [round4(p[0]), round4(-p[2]), round4(p[1])];
-/** 场景旋转（欧拉 XYZ，度）→ 库旋转四元数：q_lib = fix · q_scene · fix⁻¹ */
-const toLibQuat = (rotDeg) => {
-  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(
-    ...rotDeg.map((v) => v * Math.PI / 180), 'XYZ'));
-  return FQ.clone().multiply(q).multiply(FQi);
-};
-/** 库旋转四元数 → 场景欧拉 XYZ（度） */
-const fromLibQuat = (qLib) => {
-  const q = FQi.clone().multiply(qLib).multiply(FQ);
-  const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
-  const r = (v) => Math.round(v * 180 / Math.PI * 1e4) / 1e4;
-  return [r(e.x), r(e.y), r(e.z)];
-};
+   唯一还要乘一次修正的是**资产几何**：GLB 是 glTF 规范写死的 Y-up，程序化几何的
+   高度也在 y，示例统一声明 `up:'y'`，由库自己转进 Z-up 世界（绕 X +90°）。
+   库外的代理盒与 actors 节点树是同一批几何，得乘同一个修正才能和库的 mesh 重合。 */
+const ASSET_Y_TO_Z = new THREE.Matrix4().makeRotationX(Math.PI / 2);
 
+/** 场景项 → 世界矩阵（列主序）。pos / rot（欧拉 XYZ，度）/ scale 都在场景坐标里 */
 function matrixOf(p) {
-  const t = new THREE.Vector3(...toLibArray(p.pos ?? [0, 0, 0]));
-  const q = toLibQuat(p.rot ?? [0, 0, 0]);
+  const t = new THREE.Vector3(...(p.pos ?? [0, 0, 0]));
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+    ...(p.rot ?? [0, 0, 0]).map((v) => v * Math.PI / 180), 'XYZ'));
   const s = new THREE.Vector3(...(p.scale ?? [1, 1, 1]));
   return new THREE.Matrix4().compose(t, q, s).toArray();
 }
@@ -676,8 +659,11 @@ function buildProxies(nextIr, nextAssets) {
     const d = Math.max(0.01, b[1][2] - b[0][2]);
     const g = new THREE.BoxGeometry(w, h, d);
     g.translate((b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2, (b[0][2] + b[1][2]) / 2);
-    /* 资产几何本来就是库 Y-up（程序化 BoxGeometry 的 h 是高度、GLB 也是 Y-up），
-       代理盒直接照 bounds 建即可，不能再绕 X -90° */
+    /* bounds 是**资产坐标**（Y-up）。库按 `up:'y'` 把同一份几何转进 Z-up 世界，
+       代理盒也得转 —— 否则代理和库里的 mesh 差 90°，点在墙上的其实是天花板。
+       转的是几何而不是矩阵：矩阵要留给 item.matrix（场景坐标），分解出来才是
+       面板要的那套 pos / rot / scale。 */
+    g.applyMatrix4(ASSET_Y_TO_Z);
     const proxy = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
     proxy.name = p.id;
     proxy.matrixAutoUpdate = false;
@@ -853,39 +839,45 @@ function tickDoor() {
  * 光源实体要画的槽位（**库坐标**）。
  *
  * 太阳/月亮/半球光不参与：它们没有位置，只有一个方向，画出来是个假点。
- * 位置与强度取**运行时读回**的那份（`renderer.lightsDebug`），场景文件里的
- * `lights.slots` 只用来拿类型、锥角、靶点、面光尺寸这些形状参数。
+ * 位置/朝向/尺寸优先取 `describe().lights` 的当前值（编辑器改完立刻画对），
+ * 场景文件里的 `lights.slots` 只用来兜底老数据和拿颜色。
  */
 function lightGizmoEntries() {
   const slots = ir.lights?.slots ?? [];
-  const live = new Map((renderer.lightsDebug ?? []).map((l) => [l.slot, l]));
+  const live = new Map((renderer.describe?.().lights ?? []).map((l) => [l.slot, l]));
+  const dbg = new Map((renderer.lightsDebug ?? []).map((l) => [l.slot, l]));
   const out = [];
   for (let slot = 0; slot < slots.length; slot++) {
     const sl = slots[slot];
     if (!sl) continue;
     if (sl.type !== 'point' && sl.type !== 'spot' && sl.type !== 'area') continue;
-    const dbg = live.get(slot);
-    const pos = dbg?.position ?? (sl.pos ? toLibArray(sl.pos) : null);
+    const d = live.get(slot);
+    const v = d?.value ?? {};
+    /* 库的世界就是场景坐标，describe 里的 pos / rot / size 原样可用 */
+    const pos = v.pos ?? dbg.get(slot)?.position ?? sl.pos ?? null;
     if (!pos) continue;
     const e = {
       slot,
       type: sl.type,
       color: sl.color ?? '#ffffff',
-      intensity: dbg?.intensity ?? sl.intensity ?? 1,
+      intensity: dbg.get(slot)?.intensity ?? sl.intensity ?? 1,
       pos,
       /* 库的口径就是 three 的口径：锥角是**弧度** */
-      angleDeg: typeof sl.angle === 'number' ? (sl.angle * 180) / Math.PI : 30,
-      distance: sl.distance ?? 0,
-      size: sl.size ?? undefined,
+      angleDeg: ((v.angle ?? sl.angle ?? Math.PI / 6) * 180) / Math.PI,
+      distance: v.distance ?? sl.distance ?? 0,
+      size: v.size ?? sl.size ?? undefined,
     };
-    if (sl.target) e.target = toLibArray(sl.target);
-    if (sl.matrix) {
-      /* 面光的 matirx 是**场景坐标**（Z-up）：位置与朝向各转一次 */
-      const m = new THREE.Matrix4().fromArray(sl.matrix);
-      const p = new THREE.Vector3().setFromMatrixPosition(m);
-      const q = new THREE.Quaternion().setFromRotationMatrix(m);
-      e.pos = toLibArray([p.x, p.y, p.z]);
-      e.quaternion = FQ.clone().multiply(q).multiply(FQi).toArray();
+    if (sl.type === 'spot') {
+      /* 新场景只有 rot；老场景留下 target 就换算成同一套 XY 角度 */
+      e.rot = v.rot ?? (sl.rot ? sl.rot.slice(0, 2) : rotFromTarget(pos, sl.target));
+    } else if (sl.type === 'area') {
+      e.rot = v.rot ?? (sl.rot ? sl.rot : (() => {
+        if (!sl.matrix) return [0, 0, 0];
+        const m = new THREE.Matrix4().fromArray(sl.matrix);
+        const q = new THREE.Quaternion().setFromRotationMatrix(m);
+        const eu = new THREE.Euler().setFromQuaternion(q, 'YXZ');
+        return [eu.x, eu.y, eu.z];
+      })());
     }
     out.push(e);
   }
@@ -996,7 +988,8 @@ async function buildFromSpec() {
     const root = new THREE.Group();
     root.name = `actor:${p.id}`;
     root.matrixAutoUpdate = false;
-    root.matrix.fromArray(matrixOf(p));
+    /* 节点树是 GLB 的原始层级（Y-up），库的世界是 Z-up：乘和库同一个修正 */
+    root.matrix.fromArray(matrixOf(p)).multiply(ASSET_Y_TO_Z);
     /* SkeletonUtils.clone 会连骨骼一起复制；普通 Object3D.clone 对 SkinnedMesh 是错的 */
     const inner = cloneSkeleton(asset.hierarchy.scene);
     /* loadGlb 为了让家具立在 y=0 做过枢轴平移，层级这份要做同样的平移才对齐 */
@@ -1048,9 +1041,9 @@ async function buildFromSpec() {
   const nextIr = {
     version: 1,
     units: 'm',
-    /* 场景是 Z-up（XY 地面 / Z 高度），但几何和 item.matrix 都已在示例侧
-       转成库 Y-up（matrixOf / makeShape / loadGlb 都不带 fix）。
-       这里必须写 'y' —— 写 'z' 会让库再给几何做一次 -90°，墙就躺倒了。 */
+    /* 资产几何全是 Y-up 的（glTF 规范 / 程序化 BoxGeometry 的高度在 y），
+       库的世界是 Z-up —— 写 'y' 让库自己把几何转进来。
+       item.matrix / 灯位 / 雾盒本来就和场景同坐标，不带 fix。 */
     up: 'y',
     assets: nextAssets,
     materials: nextMaterials,
@@ -1089,25 +1082,10 @@ async function buildFromSpec() {
           : p.animation,
       };
     }),
-    /* 场景文件里的灯 pos / target / shadowFocus 是 Z-up 场景坐标，
-       库按 Y-up 用，组装 IR 时统一换算（sun.dir 是角度对，库自己的口径，不动） */
-    lights: {
-      ...spec.lights,
-      slots: spec.lights.slots.map((s) => ({
-        ...s,
-        ...(s.pos ? { pos: toLibArray(s.pos) } : {}),
-        ...(s.target ? { target: toLibArray(s.target) } : {}),
-      })),
-      ...(spec.lights.shadowFocus ? { shadowFocus: toLibArray(spec.lights.shadowFocus) } : {}),
-    },
+    /* 灯位 / 靶点 / 阴影中心 / 雾盒都在场景坐标里，库的世界也是 Z-up —— 原样交给库 */
+    lights: spec.lights,
     env: spec.env,
-    atmosphere: {
-      ...spec.atmosphere,
-      fog: spec.atmosphere.fog ? {
-        ...spec.atmosphere.fog,
-        box: spec.atmosphere.fog.box?.map(toLibArray),
-      } : null,
-    },
+    atmosphere: spec.atmosphere,
   };
 
   const next = buildProxies(nextIr, nextAssets);
@@ -1144,7 +1122,7 @@ async function buildFromSpec() {
   /* setScene 把灯重置成 IR 里的初值，曲线那一步得重来一遍。
      亮度与曲线来自场景文件，所以先 reinit 再从当前时刻落值。 */
   lampsReady = true;
-  lampEditor?.reinit();
+  lampEditor?.reinit(editableLampSlots());
   lampEditor?.applyAt();
 }
 
@@ -1195,11 +1173,15 @@ if (LOW_Q) {
 }
 
 const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 200);
-camera.position.set(5.4, 5, 9.6);
+/* 世界是 Z-up（库、场景、相机同坐标）。**必须在建 OrbitControls 之前设**：
+   它在构造时就把 `object.up` 折成自己内部的 +Y（`setFromUnitVectors(object.up, (0,1,0))`），
+   之后再改 camera.up 不会让它重新折一次，轨道会绕着错的轴转。 */
+camera.up.set(0, 0, 1);
+camera.position.set(5.4, -9.6, 5);
 /* 光源实体（"显示光源"按钮）：默认关，挂在库的 overlay 上，不进物件统计 */
 const lightGizmos = createLightGizmos({ renderer, camera, canvas });
 const controls = new OrbitControls(camera, canvas);
-controls.target.set(-1, 0.85, 0.3);
+controls.target.set(-1, -0.3, 0.85);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
 controls.minDistance = 2;
@@ -1415,7 +1397,8 @@ function updateSlotBox() {
   const c = [0, 1, 2].map((i) => (b.hi[i] + b.lo[i]) / 2);
   slotMesh.geometry = bracketGeometry(size[0], size[1], size[2]);
   slotLocal = new THREE.Matrix4().makeTranslation(c[0], c[1], c[2]);
-  slotRoot.matrix.copy(proxy.matrix).multiply(slotLocal);
+  /* 同样是资产坐标 → 世界坐标，跟蓝框补同一次换轴 */
+  slotRoot.matrix.copy(proxy.matrix).multiply(ASSET_Y_TO_Z).multiply(slotLocal);
   slotRoot.matrixWorldNeedsUpdate = true;
   slotRoot.visible = true;
 }
@@ -2148,8 +2131,8 @@ function syncSpec() {
         authored.decompose(pa, qa, sa);
         current.decompose(pc, qc, sc);
 
-        /* 矩阵是库坐标（Y-up），写回场景要换成 Z-up：场景 (x,y,z)=(lib.x,-lib.z,lib.y) */
-        const posJson = toSceneArray(pc.toArray());
+        /* 矩阵与场景同坐标，写回场景只要取整 */
+        const posJson = pc.toArray().map(round4);
         if (posJson.some((v, i) => v !== p.pos?.[i])) p.pos = posJson;
 
         /* rot 用面板的权威角度（rotEdit），不用矩阵分解 —— 分解出的等价形式
@@ -2247,21 +2230,41 @@ function syncSpec() {
       const d = live.get(l.slot);
       if (!d) continue;
       if (d.value.color && st.color !== d.value.color) st.color = d.value.color;
-      /* 面光的位置与朝向写在 matrix 里，不要用 pos 覆盖（那会把它挪到原点附近） */
-      if (!st.matrix) {
-        if (d.value.pos) {
-          const p = toSceneArray(d.value.pos);
-          if (!sameVec(p, st.pos)) st.pos = p;
-        }
-        if (d.value.target) {
-          const t = toSceneArray(d.value.target);
-          if (!sameVec(t, st.target)) st.target = t;
-        }
+      if (d.value.pos) {
+        const p = d.value.pos.map(round4);
+        if (!sameVec(p, st.pos)) st.pos = p;
       }
-      for (const k of ['angle', 'distance', 'penumbra']) {
+      if (d.value.rot) {
+        /* 聚光只写 XY 两轴，面光写三轴；target 不再是用户数据 */
+        const r = d.value.rot.map(round4);
+        if (!sameVec(r, st.rot)) st.rot = r;
+        delete st.target;
+      }
+      if (d.value.size) {
+        const sz = d.value.size.map(round4);
+        if (!sameVec(sz, st.size)) st.size = sz;
+      }
+      /* 面光的 matrix 是老场景的写法：保留一份与当前 pos/rot 同步的矩阵，
+         既兼容旧读取，也让导出的场景文件自洽。 */
+      if (st.type === 'area' && d.value.pos && d.value.rot) {
+        const p = d.value.pos.map(round4);
+        const r = d.value.rot.map(round4);
+        const q = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(r[0], r[1], r[2] ?? 0, 'YXZ'),
+        );
+        const m = new THREE.Matrix4().compose(
+          new THREE.Vector3(...p), q, new THREE.Vector3(1, 1, 1),
+        ).toArray().map(round4);
+        if (!sameVec(m, st.matrix)) st.matrix = m;
+      }
+      for (const k of ['angle', 'distance', 'decay', 'penumbra']) {
         if (typeof d.value[k] !== 'number') continue;
         const v = round4(d.value[k]);
         if (st[k] !== v) st[k] = v;
+      }
+      /* 投影开关是逐灯的：关掉的那盏写 false，没投影能力的灯不该混进来 */
+      if (typeof d.value.shadow === 'boolean' && st.shadow !== d.value.shadow) {
+        st.shadow = d.value.shadow;
       }
     }
   }
@@ -2428,12 +2431,11 @@ async function importGlbFile(file) {
   /* 先记住当前编辑，再往 spec 里加；装配失败就回滚，别留下一条打不开的资产 */
   syncSpec();
   const prevItemCount = spec.items.length;
-  /* GLB 是 glTF 标准 Y-up，up:'y' 不给 fix；只有本页按场景 Z-up 建的
-     程序化几何才需要 IR.up:'z' 的 -90° 换算。 */
+  /* GLB 是 glTF 标准 Y-up，写 up:'y' 让库自己转进 Z-up 世界 */
   spec.glb[id] = { file: rel, up: 'y', uvMeters: [1, 1], center: 'xz-floor-y' };
   const itemId = uniqueId(id, new Set(spec.items.map((it) => it.id)));
-  /* 落点 = 相机 target（库 Y-up 坐标）换成场景 Z-up */
-  const at = toSceneArray([controls.target.x, controls.target.y, controls.target.z]);
+  /* 落点 = 相机 target 落到地面（场景坐标） */
+  const at = controls.target.toArray().map(round4);
   spec.items.push({
     id: itemId,
     asset: id,
@@ -2481,23 +2483,28 @@ edSect.innerHTML = `
     <span class="edhint">场景 + 视角，一份 JSON；下载下来的文件名是 showroom.json</span>
   </div>
   <div class="edrow">
-    <button class="edbtn" id="edLights" type="button" title="在视口里画出每盏灯的位置、朝向和照亮范围（L）">显示光源</button>
-    <span class="edhint">灯藏在灯罩里也能看见；太阳/月亮/半球光没有位置，不画</span>
+    <button class="edbtn" id="edLights" type="button" title="开关光源编辑：视口里画出灯的位置、朝向和照亮范围（L）">开启光源编辑</button>
+    <button class="edbtn" id="edAddLight" type="button" disabled title="先开启光源编辑">添加光源</button>
+    <span class="edhint">开启后可点选灯、增删灯、改灯型与参数；太阳/半球光仍由顶部时间条管理</span>
   </div>
   <input id="edFile" type="file" accept=".glb" multiple hidden>`;
 panelBody.prepend(edSect);
 
 document.getElementById('edImport').addEventListener('click', () => document.getElementById('edFile').click());
 
-/** "显示光源"：只切换 overlay 里那组线框的可见性，不动场景、不动灯 */
+/** 光源编辑开关：线框可见 + 允许点选/增删/改参数。关闭时连详情卡一起收起 */
 const edLightsBtn = document.getElementById('edLights');
+const edAddLightBtn = document.getElementById('edAddLight');
 const toggleLights = (on = !lightGizmos.visible) => {
   lightGizmos.setVisible(on);
   lightGizmos.update();          // 打开的那一帧就要有正确的屏幕尺寸
   edLightsBtn.classList.toggle('on', lightGizmos.visible);
-  edLightsBtn.textContent = lightGizmos.visible ? '隐藏光源' : '显示光源';
+  edLightsBtn.textContent = lightGizmos.visible ? '关闭光源编辑' : '开启光源编辑';
+  edAddLightBtn.disabled = !lightGizmos.visible;
+  if (!lightGizmos.visible) lampEditor?.select(null);
 };
 edLightsBtn.addEventListener('click', () => toggleLights());
+edAddLightBtn.addEventListener('click', () => addLight());
 document.getElementById('edFile').addEventListener('change', async (e) => {
   const files = [...e.target.files];
   e.target.value = '';
@@ -3339,8 +3346,8 @@ const readTransform = (proxy, item) => {
   const s = new THREE.Vector3();
   proxy.matrix.decompose(p, q, s);
   return {
-    /* 面板是场景口径：pos 从库矩阵换回 Z-up（rot 已经是场景角度，scale 通用） */
-    pos: toSceneArray(p.toArray()),
+    /* 面板与场景同坐标：代理矩阵分解出来就是 pos / rot / scale */
+    pos: p.toArray().map(round4),
     rot: item ? [...(rotEdit.get(item.id) ?? [0, 0, 0])] : eulerDeg(q),
     scale: [round4(s.x), round4(s.y), round4(s.z)],
   };
@@ -3360,10 +3367,8 @@ const applyTransform = (item, proxy, kind, vals) => {
     rotEdit.set(item.id, deg);            // 写权威角度，下次读回原样
     qScene.setFromEuler(new THREE.Euler(...deg.map((v) => v * Math.PI / 180), 'XYZ'));
   } else s.set(...vals);
-  /* 面板写的是场景坐标，写回库矩阵要换轴 */
-  const q = FQ.clone().multiply(qScene).multiply(FQi);
-  const libPos = toLibArray(p.toArray());
-  const m = new THREE.Matrix4().compose(new THREE.Vector3(...libPos), q, s);
+  /* 面板写的就是世界坐标，矩阵原样合成 */
+  const m = new THREE.Matrix4().compose(p, qScene, s);
   proxy.matrix.copy(m);
   proxy.updateMatrixWorld(true);
   renderer.setTransforms([{ id: item.id, matrix: m.toArray() }]);
@@ -3759,12 +3764,15 @@ function renderCard() {
   }
   const c = [0, 1, 2].map((i) => (b[1][i] + b[0][i]) / 2);
   selLocal = new THREE.Matrix4().makeTranslation(c[0], c[1], c[2]);
-  selRoot.matrix.copy(proxy.matrix).multiply(selLocal);
+  /* bounds / bracket 几何都在**资产坐标**（Y-up），代理矩阵是世界坐标（Z-up）。
+     和库里 mesh 的 `item.matrix × asset.fix` 一样，中间必须补一次资产换轴，
+     否则中心平移会落到进深轴、框的"高"也会躺在进深方向。 */
+  selRoot.matrix.copy(proxy.matrix).multiply(ASSET_Y_TO_Z).multiply(selLocal);
   selRoot.matrixWorldNeedsUpdate = true;
   selRoot.visible = true;
-  /* 深度代理用真实几何 + 原样矩阵（不外扩），自遮挡才准 */
+  /* 深度代理用真实几何 + 同一份资产换轴（不外扩），自遮挡才准 */
   selDepth.geometry = asset.geometry;
-  selDepthRoot.matrix.copy(proxy.matrix);
+  selDepthRoot.matrix.copy(proxy.matrix).multiply(ASSET_Y_TO_Z);
   selDepthRoot.matrixWorldNeedsUpdate = true;
   selDepthRoot.visible = true;
   updateSlotBox();
@@ -3795,37 +3803,36 @@ const setSelected = (id) => {
  */
 let sceneMutating = false;
 
-/** 相机正前方与地面（场景 z=0 = 库 y=0）的交点，返回场景 Z-up 的 [x,y,0] */
+/** 相机正前方与地面（场景 z=0）的交点，返回场景坐标的 [x,y,0] */
 function cameraGroundPoint() {
   camera.updateMatrixWorld();
   const dir = new THREE.Vector3();
   camera.getWorldDirection(dir);
   let hit = null;
-  if (dir.y < -1e-4) {
-    const t = -camera.position.y / dir.y;
+  if (dir.z < -1e-4) {
+    const t = -camera.position.z / dir.z;
     if (t > 0 && t < 1e4) hit = camera.position.clone().addScaledVector(dir, t);
   }
   /* 相机几乎平视 / 朝上时射线打不到地面：退到相机目标点的地面投影 */
-  if (!hit) hit = new THREE.Vector3(controls.target.x, 0, controls.target.z);
-  const s = toSceneArray(hit.toArray());
-  return [s[0], s[1], 0];
+  if (!hit) hit = new THREE.Vector3(controls.target.x, controls.target.y, 0);
+  return [round4(hit.x), round4(hit.y), 0];
 }
 
-/** 把物件的最低点贴到地面：GraphicBounds 的 8 个角过一遍完整矩阵（含旋转/缩放） */
+/** 把物件的最低点贴到地面：bounds 的 8 个角过一遍完整矩阵（含旋转/缩放） */
 function restOnGround(item) {
   const b = assets[item.asset]?.bounds;
   if (!b) return;
-  const m = new THREE.Matrix4().fromArray(matrixOf(item));
+  const m = new THREE.Matrix4().fromArray(matrixOf(item)).multiply(ASSET_Y_TO_Z);
   const v = new THREE.Vector3();
-  let minY = Infinity;
+  let minZ = Infinity;
   for (const x of [b[0][0], b[1][0]]) {
     for (const y of [b[0][1], b[1][1]]) {
       for (const z of [b[0][2], b[1][2]]) {
-        minY = Math.min(minY, v.set(x, y, z).applyMatrix4(m).y);
+        minZ = Math.min(minZ, v.set(x, y, z).applyMatrix4(m).z);
       }
     }
   }
-  if (Number.isFinite(minY)) item.pos[2] = round4(item.pos[2] - minY);
+  if (Number.isFinite(minZ)) item.pos[2] = round4(item.pos[2] - minZ);
 }
 
 /** 删掉当前选中的物件（固定壳体不可选，也在这里挡一道） */
@@ -3930,11 +3937,18 @@ function copySelected() {
   }).finally(() => { sceneMutating = false; });
 }
 
-/** 世界尺寸：局部包围盒 × 矩阵各轴缩放 */
+/** 世界尺寸：局部包围盒 × 矩阵各轴缩放。
+    bounds 是资产坐标（Y-up：y 是进深、z 是高度），面板显示的是世界 Z-up，
+   所以 y / z 的跨度要先对调，否则"0.75 × 0.97"会显示成"0.97 × 0.75"。 */
 const worldSize = (matrixArr, b) => {
   const m = new THREE.Matrix4().fromArray(matrixArr);
   const s = [0, 0, 0].map((_, i) => new THREE.Vector3().setFromMatrixColumn(m, i).length());
-  return [0, 1, 2].map((i) => Math.abs(b[1][i] - b[0][i]) * s[i]);
+  const span = [
+    Math.abs(b[1][0] - b[0][0]),
+    Math.abs(b[1][2] - b[0][2]),
+    Math.abs(b[1][1] - b[0][1]),
+  ];
+  return span.map((v, i) => v * s[i]);
 };
 
 const fmtPos = (matrixArr) => {
@@ -3986,13 +4000,13 @@ function updateSelectionUi() {
   if (!proxy || !asset) return;
 
   /* 三维角标跟着物件矩阵走（拖动时每帧写一次，不重建场景） */
-  selRoot.matrix.copy(proxy.matrix).multiply(selLocal);
+  selRoot.matrix.copy(proxy.matrix).multiply(ASSET_Y_TO_Z).multiply(selLocal);
   selRoot.matrixWorldNeedsUpdate = true;
   /* 深度代理跟着走同一份矩阵，否则拖完物件后自遮挡会错位 */
-  selDepthRoot.matrix.copy(proxy.matrix);
+  selDepthRoot.matrix.copy(proxy.matrix).multiply(ASSET_Y_TO_Z);
   selDepthRoot.matrixWorldNeedsUpdate = true;
   if (slotRoot.visible) {
-    slotRoot.matrix.copy(proxy.matrix).multiply(slotLocal);
+    slotRoot.matrix.copy(proxy.matrix).multiply(ASSET_Y_TO_Z).multiply(slotLocal);
     slotRoot.matrixWorldNeedsUpdate = true;
   }
 
@@ -4005,7 +4019,8 @@ function updateSelectionUi() {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   let front = 0;
   for (const pt of pts) {
-    _v.copy(pt).applyMatrix4(m);
+    /* 顶点取自资产几何（Y-up），先转进世界 Z-up 再乘物件矩阵 */
+    _v.copy(pt).applyMatrix4(ASSET_Y_TO_Z).applyMatrix4(m);
     _w.copy(_v).applyMatrix4(_inv);
     if (_w.z > -camera.near) continue;      // 在相机背后，别投影
     front++;
@@ -4039,12 +4054,122 @@ const ndc = new THREE.Vector2();
 /* ── 灯的选中与拖动 ─────────────────────────────────────
  * 和物件共用同一套指针流程，但没有"模式"：按下时先问灯的图标（它画在最上层、
  * 又小又精确），没打中再走物件那条路。所以一只鼠标既能摆家具也能拖灯。 */
-let lampDrag = null;   // { slot, plane, startPoint, startPos, startTarget }
+let lampDrag = null;   // { slot, plane, startPoint, startPos }
 
 function selectLamp(slot) {
   /* 不同时选中灯和物件：卡片只有一张，两个选中态会让"Del 删的是谁"变得含糊 */
   setSelected(null);
   lampEditor?.select(slot);
+}
+
+/* ── 灯的增删与换型 ─────────────────────────────────────────────
+ * 库把灯槽数量和类型钉在 setScene（setLights 只能改参数），所以这三件事都要
+ * 先把编辑中的值同步回场景文件，再整场重建；重建后 lampEditor.reinit 会从
+ * 新槽位表重新认亮度与曲线。太阳/半球光归顶部时间条，不在这里增删。 */
+function editableLampSlots() {
+  return (spec.lights?.slots ?? []).flatMap((s, i) => (
+    s && s.type !== 'sun' && s.type !== 'hemi' ? [i] : []
+  ));
+}
+
+async function addLight() {
+  if (!lightGizmos.visible || sceneMutating) return;
+  sceneMutating = true;
+  try {
+    syncSpec();
+    const p = cameraGroundPoint();
+    const slot = spec.lights.slots.length;
+    spec.lights.slots.push({
+      type: 'point',
+      color: '#ffd2a1',
+      intensity: 5,
+      pos: [p[0], p[1], 2.2],
+      distance: 4.5,
+      decay: 2,
+    });
+    await reloadScene();
+    selectLamp(slot);
+    edStatus('已添加点光源（相机前方地面上方 2.2 m）', 'ok');
+  } catch (e) {
+    edStatus(`添加光源失败：${e.message}`, 'err');
+  } finally {
+    sceneMutating = false;
+  }
+}
+
+async function deleteLight(slot = lampEditor?.selected) {
+  if (!lightGizmos.visible || sceneMutating || slot == null) return;
+  const old = spec.lights.slots[slot];
+  if (!old || old.type === 'sun' || old.type === 'hemi') return;
+  sceneMutating = true;
+  try {
+    syncSpec();
+    spec.lights.slots.splice(slot, 1);
+    lampEditor?.select(null);
+    await reloadScene();
+    const left = editableLampSlots();
+    const next = left.includes(slot) ? slot : left[Math.min(slot, left.length - 1)] ?? null;
+    if (next != null) selectLamp(next);
+    edStatus('已删除光源', 'ok');
+  } catch (e) {
+    edStatus(`删除光源失败：${e.message}`, 'err');
+  } finally {
+    sceneMutating = false;
+  }
+}
+
+async function changeLightType(slot, type) {
+  if (!lightGizmos.visible || sceneMutating || slot == null) return;
+  if (!['point', 'spot', 'area'].includes(type)) return;
+  const old = spec.lights.slots[slot];
+  if (!old || old.type === type || old.type === 'sun' || old.type === 'hemi') return;
+  sceneMutating = true;
+  try {
+    syncSpec();
+    const live = renderer.describe().lights.find((l) => l.slot === slot)?.value ?? {};
+    const pos = old.pos ?? live.pos ?? [0, 0, 2.2];
+    const next = {
+      type,
+      color: old.color ?? '#ffffff',
+      intensity: old.intensity ?? 5,
+      ...(old.mood ? { mood: old.mood } : {}),
+    };
+    if (type === 'point') {
+      next.pos = pos;
+      next.distance = old.distance ?? 5;
+      next.decay = old.decay ?? 2;
+    } else if (type === 'spot') {
+      next.pos = pos;
+      /* 朝向只由 XY 旋转量控制；旧场景留下 target 就换算一次，之后不再写 target */
+      next.rot = old.rot ? old.rot.slice(0, 2)
+        : (old.target ? rotFromTarget(pos, old.target) : [0, 0]);
+      /* 只有 spot 能投影；从 point 换过来默认为关，别凭空多一趟深度渲染 */
+      next.shadow = old.shadow === true;
+      next.angle = old.angle ?? Math.PI / 6;
+      next.penumbra = old.penumbra ?? 0.4;
+      next.distance = old.distance ?? 8;
+      next.decay = old.decay ?? 2;
+    } else {
+      /* 面光：位置 + 宽长 + 三轴旋转；matrix 同步留一份给老读取路径 */
+      next.pos = pos;
+      next.size = old.size ?? [1.2, 0.8];
+      next.rot = old.rot ?? [0, 0, 0];
+      next.matrix = new THREE.Matrix4().compose(
+        new THREE.Vector3(...pos),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(next.rot[0], next.rot[1], next.rot[2] ?? 0, 'YXZ')),
+        new THREE.Vector3(1, 1, 1),
+      ).toArray();
+    }
+    spec.lights.slots[slot] = next;
+    lampEditor?.select(null);
+    await reloadScene();
+    selectLamp(slot);
+    edStatus(`已切换为${{ point: '点光', spot: '聚光', area: '面光' }[type]}`, 'ok');
+  } catch (e) {
+    edStatus(`切换灯型失败：${e.message}`, 'err');
+  } finally {
+    sceneMutating = false;
+  }
 }
 
 const planeHit = (e, plane) => {
@@ -4057,13 +4182,10 @@ function startLampDrag(e, slot) {
   const d = renderer.describe().lights.find((l) => l.slot === slot);
   if (!d?.value.pos) return;
   const pos = d.value.pos;
-  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -pos[1]);
+  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -pos[2]);
   const hit = planeHit(e, plane);
   if (!hit) return;
-  lampDrag = {
-    slot, plane, startPoint: hit, startPos: [...pos],
-    startTarget: d.value.target ? [...d.value.target] : null,
-  };
+  lampDrag = { slot, plane, startPoint: hit, startPos: [...pos] };
   controls.enabled = false;
   canvas.setPointerCapture(e.pointerId);
   e.stopPropagation();
@@ -4113,8 +4235,8 @@ canvas.addEventListener('pointerdown', (e) => {
   /* 已选中：准备拖动物体。先算好水平拖动平面，再挡掉 OrbitControls 的按下，
      否则同一次手势会既拖物体又转相机。 */
   const startMatrix = proxy.matrix.clone();
-  const y = new THREE.Vector3().setFromMatrixPosition(startMatrix).y;
-  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -y);
+  const z = new THREE.Vector3().setFromMatrixPosition(startMatrix).z;
+  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -z);
   const startPoint = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(plane, startPoint)) return;
   press = {
@@ -4133,14 +4255,11 @@ canvas.addEventListener('pointermove', (e) => {
       const dx = p.x - lampDrag.startPoint.x;
       const dz = p.z - lampDrag.startPoint.z;
       const pos = [lampDrag.startPos[0] + dx, lampDrag.startPos[1], lampDrag.startPos[2] + dz];
-      /* 靶点跟着一起挪：拖一盏灯改变的是它照哪儿，不该顺手改变照射方向 */
-      const target = lampDrag.startTarget
-        ? [lampDrag.startTarget[0] + dx, lampDrag.startTarget[1], lampDrag.startTarget[2] + dz]
-        : null;
-      lampEditor?.dragTo(lampDrag.slot, pos, target);
+      /* 只拖位置：聚光朝向由 rot 决定，库会把派生 target 一起平移 */
+      lampEditor?.dragTo(lampDrag.slot, pos);
       /* 把图上那盏灯和卡片上的数字一起挪过去：拖的时候"画到哪就是哪" */
       lightGizmos.moveTo(lampDrag.slot, pos);
-      lampEditor?.refreshPos(pos, target);
+      lampEditor?.refreshPos(pos);
     }
     return;
   }
@@ -4274,7 +4393,9 @@ const loop = () => {
     if (!root.name.startsWith('actor:')) continue;
     const proxy = proxies.get(root.name.slice(6));
     if (!proxy) continue;
-    root.matrix.copy(proxy.matrix);
+    /* 代理矩阵是世界矩阵（场景坐标），节点树是 Y-up 的资产层级：
+       同步时必须补上资产换轴，否则每帧都把挂载时乘的那次冲掉（吊扇会立起来）。 */
+    root.matrix.copy(proxy.matrix).multiply(ASSET_Y_TO_Z);
     root.matrixWorldNeedsUpdate = true;
   }
   updateDust(dt);
@@ -4340,10 +4461,10 @@ onSceneReloaded = () => {
  * 不会出现"光柱在左边、浮尘亮在右边"。
  */
 const dust = createDust({
-  box: { min: [-4.02, 0.02, -2.02], max: [4.02, 2.58, 2.02] },
+  box: { min: [-4.02, -2.02, 0.02], max: [4.02, 2.02, 2.58] },
   window: {
-    normal: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0],
-    at: -1.98, rect: [-3.42, 0.88, -0.98, 2.22], soft: 0.3,
+    normal: [0, 1, 0], u: [1, 0, 0], v: [0, 0, 1],
+    at: 1.98, rect: [-3.42, 0.88, -0.98, 2.22], soft: 0.3,
   },
   params: { gain: 0.16, size: 1, speed: 1 },
 });
@@ -4418,8 +4539,9 @@ function updateDust(dt) {
   if (s) {
     const el = (s.dir[1] * Math.PI) / 180;
     const az = (s.dir[0] * Math.PI) / 180;
+    /* 和库的 directionFromAngles 同一个口径（Z-up：仰角沿 +Z） */
     dust.setSun(new THREE.Vector3(
-      Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az),
+      Math.cos(el) * Math.sin(az), -Math.cos(el) * Math.cos(az), Math.sin(el),
     ), Math.min(1, s.intensity / 2.6));
     dust.setAmb(s.env);
   }
@@ -4557,10 +4679,9 @@ document.getElementById('copyView')?.addEventListener('click', async () => {
   const sun = slots.findIndex((s) => s.type === 'sun');
   const hemi = slots.findIndex((s) => s.type === 'hemi');
   /* 灯的可编辑槽：除去太阳与半球光，其余（点/锥/面）都归光源编辑器。
-     它们各自的"时刻曲线 × 设置亮度"由 lampEditor.applyAt 落值，mood 不碰。 */
-  const lampSlots = slots.flatMap((s, slot) => (
-    slot === sun || slot === hemi || !s ? [] : [slot]
-  ));
+     它们各自的"时刻曲线 × 设置亮度"由 lampEditor.applyAt 落值，mood 不碰。
+     增删灯后槽位表会变，重建时用同一个函数重算。 */
+  const lampSlots = editableLampSlots();
   if (sun >= 0) {
     mood = createMood({
       renderer,
@@ -4582,6 +4703,19 @@ document.getElementById('copyView')?.addEventListener('click', async () => {
       describeSlot: (slot) => renderer.describe().lights.find((l) => l.slot === slot) ?? null,
       getHour: () => mood?.hour ?? 16.2,
       isReady: () => lampsReady,
+      /* 灯的形状参数变了 → 只重画那一盏的辅助线。
+         角度在编辑器里是**弧度**（库口径），辅助线要的是度（gizmoGeometry 的 angleDeg）。 */
+      onGeomChange: (slot, sent) => {
+        const patch = {};
+        for (const k of ['distance', 'color', 'pos', 'rot', 'size']) {
+          if (k in sent) patch[k] = sent[k];
+        }
+        if ('angle' in sent) patch.angleDeg = (sent.angle * 180) / Math.PI;
+        if (Object.keys(patch).length) lightGizmos.updateSlot(slot, patch);
+      },
+      /* 增减槽位 / 换灯型必须整场 setScene，库不允许运行时改这两件事 */
+      onDelete: (slot) => deleteLight(slot),
+      onTypeChange: (slot, type) => changeLightType(slot, type),
     });
     lampEditor.applyAt();
   }
@@ -4694,9 +4828,16 @@ window.__dbg = {
   /* 光源编辑器：选中一盏灯、锁定 mood、读回每盏灯的"设置亮度 × 曲线" */
   lamp: {
     select: (slot) => selectLamp(slot),
+    /* 增删/换型：槽位数量与类型在 setScene 时定死，调试口走和 UI 同一条重建路径 */
+    add: () => addLight(),
+    remove: (slot) => deleteLight(slot),
+    setType: (slot, type) => changeLightType(slot, type),
+    slots: () => editableLampSlots(),
     selected: () => lampEditor?.selected ?? null,
     info: () => lampEditor?.info() ?? null,
     curveAt: (h) => lampEditor?.curveAt(h) ?? null,
+    /* 当前灯的真实参数（库口径）：验收 rot / size、确认 target 不再暴露 */
+    describe: () => renderer.describe().lights.filter((l) => l.type !== 'sun' && l.type !== 'hemi'),
   },
   card: () => ({
     visible: !cardEl.classList.contains('hide'),
@@ -4710,6 +4851,8 @@ window.__dbg = {
   frameSeg: () => renderer.stats.segments,
   setStats: (opts) => renderer.setStats(opts),
   setRender: (patch) => renderer.setRender(patch),
+  setLights: (patch) => renderer.setLights(patch),
+  lightsDebug: () => renderer.lightsDebug,
   getRenderState: () => renderer.getRenderState(),
   setRenderState: (st) => renderer.setRenderState(st),
   describe: () => renderer.describe(),

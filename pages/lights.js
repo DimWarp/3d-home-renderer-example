@@ -9,9 +9,10 @@
  *   · **图标**（恒定像素）：点/箭头的"这就是一盏灯"标记。远近视角一样大，
  *     缩到远处也点得中。点光用经典的那个"米"字：3 条轴 + 8 条斜线共 14 条
  *     半线交于一点；锥光和面光在顶点处放一个更小的同款。
- *   · **范围**（真实米数）：点光的衰减半径画成地面高度上的圆环，锥光画成真的
- *     锥体（母线 + 底圈），面光画成真实的矩形。范围是做决定时才看得懂的量，
- *     它必须和场景同尺度，不能跟着视距缩。
+ *   · **范围**（真实米数）：点光的照射距离画成以灯为心的球线框（8 条经线 +
+ *     1 条赤道），锥光画成真的锥体（母线 + 底圈），面光画成真实矩形。范围是
+ *     做决定时才看得懂的量，它必须和场景同尺度，不能跟着视距缩。球线框是
+ *     "纯独立绘制"：半径就是 distance，不投影到地面、不随灯高变化。
  *
  * 太阳/月亮不画：它们没有位置（只有方向），画出来是个假点；半球光同理（没有位置）。
  */
@@ -26,6 +27,9 @@ const ICON_PX = 30;
 const RANGE_WIDTH = 1.4;
 const ICON_WIDTH = 2;
 const RING_SEGS = 32;
+/** 每条经线分段数：8 条经线 + 1 条赤道 = 8×24 + 32 = 224 段 */
+const MERIDIAN_SEGS = 24;
+const MERIDIANS = 8;
 const CONE_SPOKES = 8;
 /** 锥光没写 distance 时的展示长度（米）：只是给个"朝这边照"的提示 */
 const CONE_FALLBACK = 3.5;
@@ -54,14 +58,40 @@ export function asteriskPositions(r = 1) {
   return new Float32Array(out);
 }
 
-/** 水平圆环（半径 r，高度 y）：点光的衰减半径 */
-export function ringPositions(r, y = 0, segs = RING_SEGS) {
+/** 水平圆环（半径 r，本地高度 z）。世界是 Z-up，赤道躺在 XY 平面 */
+export function ringPositions(r, z = 0, segs = RING_SEGS) {
   const out = [];
   for (let i = 0; i < segs; i++) {
     const a0 = (i / segs) * Math.PI * 2;
     const a1 = ((i + 1) / segs) * Math.PI * 2;
-    out.push(Math.cos(a0) * r, y, Math.sin(a0) * r, Math.cos(a1) * r, y, Math.sin(a1) * r);
+    out.push(Math.cos(a0) * r, Math.sin(a0) * r, z, Math.cos(a1) * r, Math.sin(a1) * r, z);
   }
+  return new Float32Array(out);
+}
+
+/**
+ * 点光的"包围圈"：8 条经线（每条都是过两极的完整大圆）+ 1 条赤道，全部以
+ * 灯为原点、半径 = distance。Z-up：极轴是世界 +Z，赤道在 XY 平面。
+ *
+ * 和以前"把衰减半径投影到地板上的圆"彻底分开：这里不做 sqrt(d²−h²)，
+ * 灯抬高/降低时球跟着走，半径始终是用户滑杆上那个米数。
+ */
+export function spherePositions(r, meridians = MERIDIANS, segs = MERIDIAN_SEGS) {
+  const out = [];
+  for (let k = 0; k < meridians; k++) {
+    const phi = (k / meridians) * Math.PI;    // 半圈一条大圆：φ 与 φ+π 是同一条
+    const cx = Math.cos(phi) * r;
+    const cy = Math.sin(phi) * r;
+    for (let i = 0; i < segs; i++) {
+      const t0 = (i / segs) * Math.PI * 2;
+      const t1 = ((i + 1) / segs) * Math.PI * 2;
+      out.push(
+        cx * Math.sin(t0), cy * Math.sin(t0), r * Math.cos(t0),
+        cx * Math.sin(t1), cy * Math.sin(t1), r * Math.cos(t1),
+      );
+    }
+  }
+  out.push(...ringPositions(r, 0));
   return new Float32Array(out);
 }
 
@@ -110,16 +140,32 @@ export function rectPositions(w, h, arrowLen = 0.4) {
  * @param {object} entry 库坐标：{slot,type,color,pos,target?,quaternion?,angleDeg,distance,size}
  * @returns {{icon:Float32Array|null, range:Float32Array|null, radius:number}}
  */
+/** 聚光的 XY 旋转（弧度）→ 照射方向：基准朝下 -Z，先绕 X 再绕 Y（无 Z 滚转） */
+export function directionFromRot(rot = [0, 0]) {
+  const rx = rot[0] ?? 0, ry = rot[1] ?? 0;
+  return [
+    -Math.sin(ry) * Math.cos(rx),
+    Math.sin(rx),
+    -Math.cos(ry) * Math.cos(rx),
+  ];
+}
+
+/** 老场景里的 target → XY 旋转（弧度）；target 没给时就是正下方 [0,0] */
+export function rotFromTarget(pos, target) {
+  if (!pos || !target) return [0, 0];
+  const d = [target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]];
+  const len = Math.hypot(...d);
+  if (len < 1e-9) return [0, 0];
+  return [Math.asin(Math.max(-1, Math.min(1, d[1] / len))), Math.atan2(-d[0], -d[2])];
+}
+
 export function gizmoGeometry(entry) {
   const icon = asteriskPositions(1);
   switch (entry.type) {
     case 'point': {
       if (!(entry.distance > 0)) return { icon, range: null, radius: 0 };
-      /* 圆环画在**地面**上，不是灯所在的高度：用户要看的是"这盏灯照到地上多大一片"，
-         而且还挂在灯的高度上画，半径 5m 的环会一路穿过天花板，看着像画错的辅助线。 */
-      const h = Math.max(0, entry.pos?.[1] ?? 0);
-      const r = Math.sqrt(Math.max(0, entry.distance ** 2 - h * h));
-      return { icon, range: ringPositions(r, 0), radius: r, ringWorld: true };
+      const r = entry.distance;
+      return { icon, range: spherePositions(r), radius: r };
     }
     case 'spot': {
       const len = entry.distance > 0 ? entry.distance : CONE_FALLBACK;
@@ -197,14 +243,62 @@ export function createLightGizmos({ renderer, camera, canvas }) {
     return arr;
   };
 
-  const dispose = () => {
-    for (const it of items) {
-      for (const line of [it.icon, it.range]) {
-        if (!line) continue;
-        root.remove(line);
-        line.geometry.dispose();
-      }
+  /** 拆掉一盏灯画好的线（icon / range 都挂在 holder 上） */
+  const removeOne = (it) => {
+    for (const line of [it.icon, it.range]) {
+      if (!line) continue;
+      line.parent?.remove(line);
+      line.geometry.dispose();
     }
+    root.remove(it.holder);
+    const i = items.indexOf(it);
+    if (i >= 0) items.splice(i, 1);
+  };
+
+  /** 画一盏灯。几何全按 entry 算，所以"改了参数"只要重走这一遍 */
+  const addOne = (e) => {
+    const geo = gizmoGeometry(e);
+    const { icon, range } = geo;
+    const holder = new THREE.Group();
+    holder.name = `light:${e.slot}`;
+    holder.position.set(e.pos[0], e.pos[1], e.pos[2]);
+    /* 朝向：面光用三轴欧拉（或老场景里的矩阵），聚光用 XY 旋转量，点光无所谓。
+       锥体几何沿局部 +Z 张开，而灯的照射方向是 -Z，所以这里的 +Z 要对齐 dir。 */
+    if (e.type === 'spot') {
+      const dir = e.rot ? directionFromRot(e.rot) : rotFromTarget(e.pos, e.target);
+      holder.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 0, 1), new THREE.Vector3(...dir).normalize(),
+      );
+    } else if (e.rot) {
+      holder.quaternion.setFromEuler(new THREE.Euler(e.rot[0] ?? 0, e.rot[1] ?? 0, e.rot[2] ?? 0, 'YXZ'));
+    } else if (e.quaternion) {
+      holder.quaternion.fromArray(e.quaternion);
+    }
+    const item = {
+      slot: e.slot, type: e.type, icon: null, range: null, holder, entry: e,
+    };
+    if (icon) {
+      const line = lineOf(icon, iconMat);
+      line.geometry.setColors(vertexColor(icon, e.color ?? '#ffffff'));
+      /* 图标是恒定屏幕尺寸：局部单位 1，按每帧的相机距离缩放 */
+      item.icon = line;
+      holder.add(line);
+    }
+    if (range) {
+      const line = lineOf(range, rangeMat);
+      line.geometry.setColors(vertexColor(range, e.color ?? '#ffffff'));
+      item.range = line;
+      /* 球线框/锥体/矩形全在灯的局部坐标里，跟着 holder 走。
+         点光的球心就是灯本身，不再是"正下方地面"的一张平面圆。 */
+      holder.add(line);
+    }
+    root.add(holder);
+    items.push(item);
+    return item;
+  };
+
+  const dispose = () => {
+    for (const it of [...items]) removeOne(it);
     items = [];
   };
 
@@ -212,45 +306,30 @@ export function createLightGizmos({ renderer, camera, canvas }) {
     dispose();
     for (const e of entries) {
       if (!gizmoWanted(e.type)) continue;
-      const { icon, range } = gizmoGeometry(e);
-      const holder = new THREE.Group();
-      holder.name = `light:${e.slot}`;
-      holder.position.set(e.pos[0], e.pos[1], e.pos[2]);
-      /* 朝向：有矩阵的（面光）用它，有靶点的（锥光）从 pos→target，点光无所谓 */
-      if (e.quaternion) holder.quaternion.fromArray(e.quaternion);
-      else if (e.target) {
-        const dir = new THREE.Vector3(e.target[0] - e.pos[0], e.target[1] - e.pos[1], e.target[2] - e.pos[2]);
-        if (dir.lengthSq() > 1e-9) holder.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir.normalize());
-      }
-      const item = {
-        slot: e.slot, type: e.type, icon: null, range: null, holder, entry: e,
-        /** 点光的衰减环是**世界坐标**（贴地），要跟着灯的水平位置走 */
-        ringWorld: false,
-      };
-      if (icon) {
-        const line = lineOf(icon, iconMat);
-        line.geometry.setColors(vertexColor(icon, e.color ?? '#ffffff'));
-        /* 图标是恒定屏幕尺寸：局部单位 1，按每帧的相机距离缩放 */
-        item.icon = line;
-        holder.add(line);
-      }
-      if (range) {
-        const line = lineOf(range, rangeMat);
-        line.geometry.setColors(vertexColor(range, e.color ?? '#ffffff'));
-        item.range = line;
-        /* 点光的衰减环是"地上多大一片"，几何在世界坐标里（贴地、绕原点画的），
-           所以要挪到灯的正下方；锥体/面光贴在灯上，跟着 holder 走。 */
-        if (gizmoGeometry(e).ringWorld) {
-          item.ringWorld = true;
-          line.position.set(e.pos[0], 0, e.pos[2]);
-          root.add(line);
-        } else {
-          holder.add(line);
-        }
-      }
-      root.add(holder);
-      items.push(item);
+      addOne(e);
     }
+    /* 按槽位排回去：addOne 是追加，updateSlot 重建过一盏之后顺序会乱 */
+    items.sort((a, b) => a.slot - b.slot);
+    return items.length;
+  };
+
+  /**
+   * 只改一盏灯：套上 patch 后重画它的线。
+   *
+   * 为什么不整体 `sync()`：滑杆是每帧一次，sync 要 dispose 全部再重建；
+   * 也不为什么不用 `describe()` 回读 —— 编辑器本来就知道刚改了哪个字段，
+   * 传增量最省（describe() 太重，拖动路径上明确说了不能每帧调）。
+   *
+   * @param {number} slot
+   * @param {object} patch gizmo 口径的字段：distance / angleDeg / color / pos / target
+   */
+  const updateSlot = (slot, patch) => {
+    const it = items.find((x) => x.slot === slot);
+    if (!it) return 0;
+    const entry = { ...it.entry, ...patch };
+    removeOne(it);
+    if (gizmoWanted(entry.type)) addOne(entry);
+    items.sort((a, b) => a.slot - b.slot);
     return items.length;
   };
 
@@ -272,23 +351,14 @@ export function createLightGizmos({ renderer, camera, canvas }) {
    * 返回 slot 或 null。没显示光源时就别抢物件的点击。
    */
   /**
-   * 拖动一盏灯：**只挪已经画好的东西**，不重建几何（拖动是每帧一次）。
-   * 图标 + 锥体在 holder 上，点光的衰减环单独在世界里，两处都要动。
+   * 拖动一盏灯：**只挪 holder**，不重建几何（拖动是每帧一次）。
+   * 图标、点光球线框、锥体、矩形全在 holder 下面，一起走。
    */
   const moveTo = (slot, pos) => {
     const it = items.find((x) => x.slot === slot);
     if (!it) return;
     it.entry.pos = [pos[0], pos[1], pos[2]];
     it.holder.position.set(pos[0], pos[1], pos[2]);
-    if (!it.range || !it.ringWorld) return;
-    /* 环半径随灯高变化：灯抬高了，同样照射距离落到地上的圈就变小 */
-    const h = Math.max(0, pos[1]);
-    const r = Math.sqrt(Math.max(0, (it.entry.distance ?? 0) ** 2 - h * h));
-    it.range.position.set(pos[0], 0, pos[2]);
-    if (Math.abs((it.ringRadius ?? -1) - r) > 1e-3) {
-      it.ringRadius = r;
-      it.range.geometry.setPositions(ringPositions(r, 0));
-    }
   };
 
   const hitTest = (x, y) => {
@@ -309,6 +379,7 @@ export function createLightGizmos({ renderer, camera, canvas }) {
 
   return {
     sync,
+    updateSlot,
     update,
     syncResolution,
     moveTo,

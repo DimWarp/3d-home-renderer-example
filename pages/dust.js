@@ -31,7 +31,7 @@ const DUST_N = 700;
 
 /**
  * @param {object} o
- * @param {{min:number[], max:number[]}} o.box 房间体积盒（世界坐标，Y-up）
+ * @param {{min:number[], max:number[]}} o.box 房间体积盒（世界坐标，Z-up）
  * @param {{normal:number[], u:number[], v:number[], at:number, rect:number[], soft:number}} o.window
  *        窗洞：法向、面内两轴、平面位置、矩形、边缘过渡（和雾用同一份，见 FogShader）
  * @param {{gain?:number, size?:number, speed?:number}} [o.params]

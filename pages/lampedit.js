@@ -23,6 +23,9 @@ const round = (v, n = 3) => {
   const p = 10 ** n;
   return Math.round(v * p) / p;
 };
+/** 库里的角度都是弧度；编辑器的数字框按度数显示与拖动 */
+const degOf = (rad) => round((rad * 180) / Math.PI, 2);
+const radOf = (deg) => (deg * Math.PI) / 180;
 /** 小时 → "14:30"，曲线读数用来对齐顶部那根时间条 */
 const hhmm = (h) => {
   const m = Math.round(clamp(h, 0, 24) * 60);
@@ -188,6 +191,10 @@ const num = (k, v, step = 0.01, min = -Infinity, max = Infinity) =>
 const vec = (k, v, step = 0.01) => `<span class="lvec">${
   ['x', 'y', 'z'].map((a, i) => `<input type="number" data-param="${k}" data-axis="${i}" value="${round(v[i], 4)}" step="${step}" title="${a}">`).join('')
 }</span>`;
+/** 面光的宽 / 长：两个数字，标签写清楚是哪两个轴 */
+const vec2 = (k, v, step = 0.01, labels = ['x', 'y']) => `<span class="lvec">${
+  labels.map((a, i) => `<input type="number" data-param="${k}" data-axis="${i}" value="${round(v[i], 4)}" step="${step}" title="${a}">`).join('')
+}</span>`;
 
 /**
  * @param {object} o
@@ -197,8 +204,14 @@ const vec = (k, v, step = 0.01) => `<span class="lvec">${
  * @param {()=>number} o.getHour 当前环境时刻
  * @param {()=>void} [o.onPersist] 改了之后喊一声（页面拿去标"有未保存改动"）。
  *   这里**不直接写盘**：曲线拖动是每帧一次，写盘必须由用户按保存触发。
+ * @param {(slot:number, sent:object)=>void} [o.onGeomChange] 灯的形状参数变了
+ *   （distance / angle / color / pos / rot / size）。页面拿去重画光源辅助线 ——
+ *   不重画的话点光的球线框、锥体、矩形会停在旧形状上，看着像滑杆没生效。
+ * @param {(slot:number)=>void} [o.onDelete] 删掉这盏灯：槽位数量变了，页面要整场重建
+ * @param {(slot:number, type:string)=>void} [o.onTypeChange] 换灯型：同样要整场重建
  */
-export function createLampEditor({ renderer, spec, slots, describeSlot, getHour, onPersist, isReady }) {
+export function createLampEditor({ renderer, spec, slots, describeSlot, getHour, onPersist, onGeomChange, onDelete, onTypeChange, isReady }) {
+  let currentSlots = slots;
   const state = new Map();
   let selected = null;
   const warnings = [];
@@ -215,7 +228,7 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
 
   const init = () => {
     state.clear();
-    slots.forEach((slot) => {
+    currentSlots.forEach((slot) => {
       const s = slotSpec(slot);
       if (!s) return;
       const base = typeof s.intensity === 'number' ? s.intensity : 1;
@@ -354,31 +367,57 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
     const v = d.value;
     const has = (k) => d.fields.some((f) => f.key === k);
     const field = (k) => d.fields.find((f) => f.key === k);
-    const deg = (rad) => round((rad * 180) / Math.PI, 2);
     const rows = [];
+    /* 类型与删除放在一起：换类型/删灯都改槽位表（数量与类型在 setScene 时定死），
+       所以这两件事交给页面整场重建，本模块只把用户的选择喊出去。 */
+    rows.push(ROW('类型', `<select data-param="type" title="换灯型会重建场景">
+      ${['point', 'spot', 'area'].map((t) => `<option value="${t}"${t === d.type ? ' selected' : ''}>${LIGHT_NAMES[t]}</option>`).join('')}
+      </select><button class="abtn" id="lampDelete" type="button" title="删掉这盏灯（会重建场景）">删除</button>`));
+    /* 参数分组：前三项每种灯都有，后面几项按灯型从 describe().fields 读，
+       不在 UI 里另抄一份类型→字段表。 */
+    rows.push('<div class="lsec">通用参数<b>数字框按住左右拖可连续调</b></div>');
     rows.push(ROW('亮度', `<input type="range" min="0" max="${field('intensity')?.max ?? 40}" step="${field('intensity')?.step ?? 0.01}"
       data-param="intensity" data-range="1" value="${round(st.base, 4)}">
       <input type="number" data-param="intensity" value="${round(st.base, 4)}" step="0.01" min="0">
       <b class="lnow" title="乘上曲线之后此刻的实际亮度">此刻 ${round(intensityOf(selected), 2)}</b>`));
     if (has('color')) rows.push(ROW('颜色', `<input type="color" data-param="color" value="${v.color}">`));
+    /* 投影是逐灯开关：关掉这盏灯就不做那趟深度渲染，没有全局预算替用户做选择。
+       只有 sun/spot 的 fields 里有它（由库给，页面不抄类型表）。 */
+    if (has('shadow')) rows.push(ROW('投影', `<label class="lcheck"><input type="checkbox"
+      data-param="shadow" data-bool="1" ${v.shadow ? 'checked' : ''}>投出阴影</label>`));
     if (has('pos')) rows.push(ROW('位置', vec('pos', v.pos ?? [0, 0, 0])));
-    if (has('target')) rows.push(ROW('靶点', vec('target', v.target ?? [0, 0, 0])));
+    rows.push(`<div class="lsec">${LIGHT_NAMES[d.type] ?? d.type}参数</div>`);
+    /* 面光：宽/长是 RectAreaLight 自己的 width/height；三轴旋转是欧拉角（度），
+       聚光没有 Z 轴——拿掉靶点，直接用 [rx, ry] 控制朝向。 */
+    if (has('size')) rows.push(ROW('长宽', vec2('size', v.size ?? [1, 1], 0.05, ['宽', '长'])));
+    if (has('rot')) {
+      const rot = v.rot ?? [0, 0, 0];
+      const two = field('rot')?.type === 'vec2';
+      rows.push(ROW(two ? '朝向 XY' : '三轴旋转',
+        two ? vec2('rot', [degOf(rot[0]), degOf(rot[1])], 0.5, ['绕X', '绕Y'])
+            : vec('rot', [degOf(rot[0]), degOf(rot[1]), degOf(rot[2])], 0.5)));
+    }
     if (has('angle')) {
-      rows.push(ROW('锥角', `<input type="range" min="${deg(field('angle').min)}" max="${deg(field('angle').max)}"
-        step="0.5" data-param="angle" data-range="1" value="${deg(v.angle ?? 0.5)}">
-        <span class="lval" data-for="angle">${deg(v.angle ?? 0.5)}°</span>`));
+      rows.push(ROW('锥角', `<input type="range" min="${degOf(field('angle').min)}" max="${degOf(field('angle').max)}"
+        step="0.5" data-param="angle" data-range="1" value="${degOf(v.angle ?? 0.5)}">
+        <span class="lval" data-for="angle">${degOf(v.angle ?? 0.5)}°</span>`));
     }
     if (has('distance')) {
-      rows.push(ROW('距离', `<input type="range" min="0" max="${field('distance').max}" step="0.1"
+      rows.push(ROW('距离', `<input type="range" min="0" max="${field('distance').max}" step="${field('distance').step}"
         data-param="distance" data-range="1" value="${round(v.distance ?? 0, 2)}">
         <span class="lval" data-for="distance">${round(v.distance ?? 0, 2)} m</span>`));
     }
+    if (has('decay')) {
+      rows.push(ROW('衰减', `<input type="range" min="${field('decay').min}" max="${field('decay').max}" step="${field('decay').step}"
+        data-param="decay" data-range="1" value="${round(v.decay ?? 2, 2)}">
+        <span class="lval" data-for="decay">${round(v.decay ?? 2, 2)}</span>`));
+    }
     if (has('penumbra')) {
-      rows.push(ROW('半影', `<input type="range" min="0" max="1" step="0.01"
+      rows.push(ROW('半影', `<input type="range" min="${field('penumbra').min}" max="${field('penumbra').max}" step="${field('penumbra').step}"
         data-param="penumbra" data-range="1" value="${round(v.penumbra ?? 0, 2)}">
         <span class="lval" data-for="penumbra">${round(v.penumbra ?? 0, 2)}</span>`));
     }
-    rows.push(`<div class="lsec">环境时间曲线<b>随顶部时刻 · 拟合 ${round(st.curve.fit, 2)}</b></div>`);
+    rows.push(`<div class="lsec">环境时间曲线<b class="lfit">随顶部时刻 · 拟合 ${round(st.curve.fit, 2)}</b></div>`);
     rows.push(`<div class="lcurveBox"></div>`);
     rows.push(`<div class="lhint">拖圆点改曲线；空白处点一下加点，双击点删掉。
       0 点和 24 点是同一个时刻（值联动、不可删）。右侧竖条是拟合强度：
@@ -403,7 +442,7 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
 
   /** 卡片标题上的"拟合 x.xx"跟着滑条走（render() 会重建整张卡，拖拽时不能重建） */
   const syncFitLabel = () => {
-    const b = el.querySelector('.lsec b');
+    const b = el.querySelector('.lsec b.lfit');
     const st = state.get(selected);
     if (b && st) b.textContent = `随顶部时刻 · 拟合 ${round(st.curve.fit, 2)}`;
   };
@@ -415,6 +454,9 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
     if ('angle' in params) send.angle = clamp(params.angle, 0.05, Math.PI / 2);
     const w = renderer.setLights({ slots: [send] });
     if (w.length) warnings.push(...w);
+    /* 灯改了，"显示光源"画的那圈/锥体/矩形也得跟着变。
+       传增量而不是让对方回读：describe() 太重，滑杆是每帧一次。 */
+    onGeomChange?.(selected, send);
     onPersist?.();
     drawCurve();
     const now = el.querySelector('.lnow');
@@ -435,9 +477,12 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
       inp.addEventListener('pointerdown', (e) => {
         if (e.button !== 0) return;
         const d = describeSlot(selected);
-        const cur = (key === 'pos' ? d?.value.pos : d?.value.target) ?? [0, 0, 0];
+        /* 库口径是弧度，数字框是度数：拖动全过程都在"显示单位"里算，
+           只在写回 setLights 的那一步换算一次。 */
+        const raw = d?.value[key] ?? [0, 0, 0];
+        const cur = key === 'rot' ? raw.map(degOf) : [...raw];
         const startX = e.clientX;
-        const v0 = cur[axis];
+        const v0 = cur[axis] ?? 0;
         let moved = false;
         let latest = [...cur];
         inp.setPointerCapture(e.pointerId);
@@ -448,9 +493,12 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
           moved = true;
           ev.preventDefault();
           latest = [...latest];
-          latest[axis] = round(v0 + dx * perPx, 4);
+          const next = key === 'rot' ? clamp(v0 + dx * perPx, -180, 180)
+            : key === 'size' ? clamp(v0 + dx * perPx, 0.05, 20)
+              : v0 + dx * perPx;
+          latest[axis] = round(next, key === 'rot' ? 2 : 4);
           inp.value = String(latest[axis]);
-          commit({ [key]: latest });
+          commit({ [key]: key === 'rot' ? latest.map(radOf) : latest });
         };
         const up = () => {
           inp.removeEventListener('pointermove', move);
@@ -465,8 +513,15 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
 
   const wire = () => {
     el.querySelector('#lampClose')?.addEventListener('click', () => select(null));
+    el.querySelector('#lampDelete')?.addEventListener('click', () => {
+      if (selected != null) onDelete?.(selected);
+    });
+    el.querySelector('[data-param="type"]')?.addEventListener('change', (e) => {
+      if (selected != null) onTypeChange?.(selected, e.target.value);
+    });
     for (const input of el.querySelectorAll('[data-param]')) {
       const key = input.dataset.param;
+      if (key === 'type') continue;   /* 下拉走上面的 change，不能当数值滑杆处理 */
       const handler = () => {
         if (key === 'intensity') {
           /* 亮度是"设置值"，落进 state.base 再经曲线推到灯上 */
@@ -485,11 +540,15 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
           return;
         }
         if (key === 'color') return commit({ color: input.value });
-        if (input.dataset.axis !== undefined && (key === 'pos' || key === 'target')) {
+        if (key === 'shadow') return commit({ shadow: input.checked });
+        if (input.dataset.axis !== undefined && (key === 'pos' || key === 'rot' || key === 'size')) {
           const d = describeSlot(selected);
-          const cur = (key === 'pos' ? d.value.pos : d.value.target) ?? [0, 0, 0];
+          const cur = d?.value[key] ?? [0, 0, 0];
           const next = [...cur];
-          next[Number(input.dataset.axis)] = Number(input.value) || 0;
+          const typed = Number(input.value) || 0;
+          next[Number(input.dataset.axis)] = key === 'rot' ? radOf(clamp(typed, -180, 180))
+            : key === 'size' ? clamp(typed, 0.05, 20)
+              : typed;
           return commit({ [key]: next });
         }
         const value = Number(input.value) || 0;
@@ -500,11 +559,16 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
         /* 滑杆上的角度是度数，setLights 要弧度 */
         return commit({ [key]: key === 'angle' ? (value * Math.PI) / 180 : value });
       };
-      input.addEventListener('input', handler);
-      input.addEventListener('change', handler);
+      /* 勾选框只走 change：input+change 会连发两次 setLights */
+      if (input.dataset.bool === '1') input.addEventListener('change', handler);
+      else {
+        input.addEventListener('input', handler);
+        input.addEventListener('change', handler);
+      }
     }
     wireScrub('pos');
-    wireScrub('target');
+    wireScrub('rot', 0.5);
+    wireScrub('size', 0.02);
     wireCurve();
   };
 
@@ -644,14 +708,12 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
   };
 
   /**
-   * 拖动这盏灯：位置与靶点一起平移（瞄准方向不变）。
+   * 拖动这盏灯：只改位置。朝向由 rot 决定，库会顺手把派生的 target 平移过去。
    * 每帧一次 `setLights`，只写 uniform；数值不从这里回读（describe() 太重），
    * 由调用者把手势起点记下来自己算。
    */
-  const dragTo = (slot, pos, target) => {
-    const send = { slot, pos };
-    if (target) send.target = target;
-    const w = renderer.setLights({ slots: [send] });
+  const dragTo = (slot, pos) => {
+    const w = renderer.setLights({ slots: [{ slot, pos }] });
     if (w.length) warnings.push(...w);
   };
 
@@ -661,7 +723,7 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
    * 不走 `render()`：那会重建整张卡片的 DOM（含曲线画布），每帧一次太浪费，
    * 而且正在拖的指针事件会落在被替换掉的节点上。只写三个输入框的值。
    */
-  const refreshPos = (pos, target) => {
+  const refreshPos = (pos) => {
     if (selected == null) return;
     const write = (key, v) => {
       const inputs = el.querySelectorAll(`[data-param="${key}"][data-axis]`);
@@ -671,7 +733,6 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
       });
     };
     if (pos) write('pos', pos);
-    if (target) write('target', target);
   };
 
   const select = (slot) => {
@@ -697,8 +758,14 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
       onPersist?.();
       if (selected != null) render();
     },
-    /** 场景换过之后重新认一遍槽位（亮度/曲线来自场景文件） */
-    reinit() { init(); if (selected != null && !state.has(selected)) selected = null; render(); },
+    /** 场景换过之后重新认一遍槽位（亮度/曲线来自场景文件）。
+        增删/换灯型会改变可编辑槽的集合，所以允许页面把新集合传进来。 */
+    reinit(nextSlots) {
+      if (nextSlots) currentSlots = nextSlots;
+      init();
+      if (selected != null && !state.has(selected)) selected = null;
+      render();
+    },
     redraw: drawCurve,
     /** 验收用：选中这条曲线在任意时刻的倍率（白线读数的同一套算法） */
     curveAt(h) {

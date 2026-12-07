@@ -57,8 +57,11 @@ try {
   assert.ok(lights.length >= 2, `describe().lights 太少：${lights.length}`);
   const spot = lights.find((l) => l.type === 'spot');
   assert.ok(lights.every((l) => l.fields.length > 0), '有灯没报可编辑字段');
-  /* 这个场景里不一定有锥光；有的话它必须报靶点（没有靶点就没法瞄准） */
-  if (spot) assert.ok(spot.fields.some((f) => f.key === 'target'), '锥光必须有靶点');
+  /* 聚光报朝向 XY 旋转，不再把靶点当控制手柄 */
+  if (spot) {
+    assert.ok(spot.fields.some((f) => f.key === 'rot'), '锥光必须有 XY 旋转');
+    assert.ok(!spot.fields.some((f) => f.key === 'target'), '靶点不该再出现在可编辑字段里');
+  }
   assert.ok(lights.every((l) => l.fields.every((f) => f.key !== 'type')),
     '类型不可运行时改，不该出现在字段里');
 
@@ -156,7 +159,7 @@ try {
     const l = d.renderer.describe().lights.find((x) => x.slot === slot);
     const el = document.getElementById('lampCard');
     const inputs = [...el.querySelectorAll('[data-param="pos"][data-axis]')].map((i) => Number(i.value));
-    return { pos: l.value.pos, inputs, target: l.value.target ?? null };
+    return { pos: l.value.pos, inputs, rot: l.value.rot ?? null };
   }, lampSlot);
 
   /* 在图标上按下往右拖 90px（拖动平面是水平面） */
@@ -189,7 +192,7 @@ try {
     return {
       pos: l.value.pos,
       inputs: [...el.querySelectorAll('[data-param="pos"][data-axis]')].map((i) => Number(i.value)),
-      target: l.value.target ?? null,
+      rot: l.value.rot ?? null,
     };
   }, lampSlot);
 
@@ -209,14 +212,12 @@ try {
     `拖动中卡片上的位置数字没跟上：输入框 ${JSON.stringify(midDrag.inputs)} / 灯 ${JSON.stringify(midDrag.live)}`);
   assert.ok(Math.abs(after.inputs[0] - after.pos[0]) < 1e-3,
     `松手后卡片数字与实际位置不一致：${JSON.stringify(after.inputs)} vs ${JSON.stringify(after.pos)}`);
-  if (before.target) {
-    /* 靶点跟着平移：拖灯不改变照射方向 */
-    const dx = after.target[0] - before.target[0];
-    const dz = after.target[2] - before.target[2];
-    assert.ok(Math.abs(dx - (after.pos[0] - before.pos[0])) < 1e-3
-      && Math.abs(dz - (after.pos[2] - before.pos[2])) < 1e-3,
-      `靶点没跟着灯一起平移：灯 ${(after.pos[0] - before.pos[0]).toFixed(3)},${(after.pos[2] - before.pos[2]).toFixed(3)}`
-      + ` 靶 ${dx.toFixed(3)},${dz.toFixed(3)}`);
+  if (before.rot) {
+    /* 朝向由 rot 决定：拖灯只改 pos，不该顺手改变它 */
+    for (let i = 0; i < before.rot.length; i++) {
+      assert.ok(Math.abs(after.rot[i] - before.rot[i]) < 1e-6,
+        `拖灯不该改变朝向：rot[${i}] ${before.rot[i]} → ${after.rot[i]}`);
+    }
   }
 
   /* ── 5.5 数字框按住左右拖：1px = 1cm，且不改变高度 ── */
@@ -373,6 +374,65 @@ try {
   const peakBottom = peakCurve(bottomProfile);
   assert.ok(peakTop < peakBottom * 0.7,
     `拟合拉高没有更平滑：峰值曲率 顶=${peakTop.toFixed(4)} / 底=${peakBottom.toFixed(4)}`);
+
+  /* ── 10. 面光长宽/三轴旋转、聚光 XY 旋转：控件 → 灯 → 辅助线 ── */
+  const originalType = await page.evaluate((slot) => (
+    window.__dbg.renderer.describe().lights.find((l) => l.slot === slot).type
+  ), lampSlot);
+  const waitType = (type) => page.waitForFunction((s, t) => (
+    window.__dbg.renderer.describe().lights.find((l) => l.slot === s)?.type === t
+  ), { timeout: 20000 }, lampSlot, type);
+
+  await page.evaluate((slot) => window.__dbg.lamp.setType(slot, 'area'), lampSlot);
+  await waitType('area');
+  await sleep(500);
+  const areaRows = await page.evaluate(() => ({
+    labels: [...document.querySelectorAll('#lampCard .lrow .llab')].map((e) => e.textContent),
+    rotAxes: document.querySelectorAll('#lampCard [data-param="rot"][data-axis]').length,
+  }));
+  assert.ok(areaRows.labels.includes('长宽') && areaRows.labels.includes('三轴旋转'),
+    `面光卡片缺长宽/三轴旋转：${areaRows.labels}`);
+  assert.equal(areaRows.rotAxes, 3, '面光要有 X/Y/Z 三个旋转轴');
+  await page.evaluate(() => {
+    const fire = (el, v) => { el.value = String(v); el.dispatchEvent(new Event('input', { bubbles: true })); };
+    fire(document.querySelector('#lampCard [data-param="size"][data-axis="0"]'), 2.4);
+    fire(document.querySelector('#lampCard [data-param="rot"][data-axis="2"]'), 30);
+  });
+  await sleep(350);
+  const areaLive = await page.evaluate((slot) => ({
+    v: window.__dbg.renderer.describe().lights.find((l) => l.slot === slot).value,
+    gizmo: window.__dbg.lightsGizmos().slots.find((s) => s.slot === slot)?.rangeSegments,
+  }), lampSlot);
+  assert.ok(Math.abs(areaLive.v.size[0] - 2.4) < 0.01, `面光宽度没改：${JSON.stringify(areaLive.v)}`);
+  assert.ok(Math.abs(areaLive.v.rot[2] - Math.PI / 6) < 0.01, `面光 Z 旋转没改：${JSON.stringify(areaLive.v)}`);
+  assert.equal(areaLive.gizmo, 7, '面光辅助线应是矩形 4 段 + 法线 3 段');
+
+  await page.evaluate((slot) => window.__dbg.lamp.setType(slot, 'spot'), lampSlot);
+  await waitType('spot');
+  await sleep(500);
+  const spotRows = await page.evaluate(() => ({
+    labels: [...document.querySelectorAll('#lampCard .lrow .llab')].map((e) => e.textContent),
+    rotAxes: document.querySelectorAll('#lampCard [data-param="rot"][data-axis]').length,
+  }));
+  assert.ok(spotRows.labels.includes('朝向 XY') && !spotRows.labels.includes('靶点'),
+    `聚光应只有 XY 朝向，没有靶点：${spotRows.labels}`);
+  assert.equal(spotRows.rotAxes, 2, '聚光不该出现 Z 旋转轴');
+  await page.evaluate(() => {
+    const el = document.querySelector('#lampCard [data-param="rot"][data-axis="0"]');
+    el.value = '20';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await sleep(350);
+  const spotLive = await page.evaluate((slot) => ({
+    v: window.__dbg.renderer.describe().lights.find((l) => l.slot === slot).value,
+    gizmo: window.__dbg.lightsGizmos().slots.find((s) => s.slot === slot)?.rangeSegments,
+  }), lampSlot);
+  assert.ok(Math.abs(spotLive.v.rot[0] - Math.PI / 9) < 0.01,
+    `聚光 X 旋转没落到灯上：${JSON.stringify(spotLive.v)}`);
+  assert.equal(spotLive.gizmo, 40, '聚光辅助线应是底圈 32 + 母线 8');
+  await page.evaluate((s, t) => window.__dbg.lamp.setType(s, t), lampSlot, originalType);
+  await waitType(originalType);
+  await sleep(300);
 
   assert.deepEqual(errors, [], `页面报错：${errors.join(' | ')}`);
   console.log(`[lamp] ok  槽${lampSlot} 设置亮度 ${afterBase.base} · 曲线 ${afterDrag.points} 点`

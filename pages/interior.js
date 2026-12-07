@@ -84,10 +84,13 @@ const renderer = new HomeRenderer(canvas);
 const warnings = renderer.setScene(ir);
 
 const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 200);
-camera.position.set(10.5, 9, 13);
+/* 世界是 Z-up（room.json 已按 Z-up 存）。**必须在建 OrbitControls 之前设**：
+   它在构造时就把 object.up 折成内部 +Y，之后再改 camera.up 不会重新折算。 */
+camera.up.set(0, 0, 1);
+camera.position.set(10.5, -13, 9);
 
 const controls = new OrbitControls(camera, canvas);
-controls.target.set(-0.4, 1.1, -0.2);
+controls.target.set(-0.4, 0.2, 1.1);
 controls.enableDamping = true;
 controls.dampingFactor = 0.06;
 controls.minDistance = 2.2;

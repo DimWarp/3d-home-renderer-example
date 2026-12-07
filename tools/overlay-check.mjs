@@ -181,7 +181,7 @@ try {
   assert.equal(before.kind, 0);
 
   /* 近景地板：关掉纹样必须**看得出来** */
-  await page.evaluate(() => window.__dbg.setView({ cam: { pos: [0.6, 1.0, 1.4], target: [-1.2, 0.1, -0.6], fov: 40 } }));
+  await page.evaluate(() => window.__dbg.setView({ cam: { pos: [0.6, -1.4, 1.0], target: [-1.2, 0.6, 0.1], fov: 40 } }));
   await sleep(900);
   await page.screenshot({ path: '.cache/overlay-floor-on.png' });
   await page.evaluate((sel) => {
@@ -209,7 +209,7 @@ try {
   const wallSel = await overlaySelect(page);
   assert.ok(await hasNode(wallSel), '墙的参数面里没有纹样下拉');
   assert.equal(await readOverlay(page, wallSel), 'none', '墙本来没有纹样，应该显示"无"');
-  await page.evaluate(() => window.__dbg.setView({ cam: { pos: [-0.2, 1.5, 0.2], target: [-2.2, 1.2, -2.4], fov: 45 } }));
+  await page.evaluate(() => window.__dbg.setView({ cam: { pos: [-0.2, -0.2, 1.5], target: [-2.2, 2.4, 1.2], fov: 45 } }));
   await sleep(800);
   await page.screenshot({ path: '.cache/overlay-wall-off.png' });
   await page.evaluate((sel) => {
@@ -368,7 +368,7 @@ try {
     sel.value = 'plank';
     sel.dispatchEvent(new Event('change', { bubbles: true }));
   }, floorSel2);
-  await page.evaluate(() => window.__dbg.setView({ cam: { pos: [0.6, 1.0, 1.4], target: [-1.2, 0.1, -0.6], fov: 40 } }));
+  await page.evaluate(() => window.__dbg.setView({ cam: { pos: [0.6, -1.4, 1.0], target: [-1.2, 0.6, 0.1], fov: 40 } }));
   await sleep(900);
   assert.ok(await hasPose(page), '板条应该有「每格姿态」下拉（目前只有随机镜像）');
   const plankPoses = await poseOptions(page);

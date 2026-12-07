@@ -50,8 +50,8 @@ try {
   /** 定死机位：像素断言必须同一构图 */
   await page.evaluate(() => {
     const d = window.__dbg;
-    d.camera.position.set(5.4, 5, 9.6);
-    d.controls.target.set(-1, 0.85, 0.3);
+    d.camera.position.set(5.4, -9.6, 5);
+    d.controls.target.set(-1, -0.3, 0.85);
     d.controls.update();
     d.setRender({ dofOn: false });
     /* 钉死像素比：自适应会在截图密集时降档，像素断言就不能比了 */

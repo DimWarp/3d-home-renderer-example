@@ -4,7 +4,7 @@
  * 断言：
  *   · 选中后按 Del/Backspace、或点卡片右上「删除」，物件从 spec 与 IR 一起消失，卡片收起
  *   · 在输入框里按 Backspace 不删物件；固定壳体也不能删
- *   · 卡片右上「复制」直接生成在相机正前方与地面的交点（场景 z=0 = 库 y=0）
+ *   · 卡片右上「复制」直接生成在相机正前方与地面的交点（z=0）
  *   · 拷贝保留未落盘的拖动/缩放/旋转、槽位材质、整件覆盖；具名槽材质不与原件共用
  *
  * 纯页面内验证，不写仓库文件。用法：node tools/object-check.mjs [url]
@@ -53,13 +53,14 @@ try {
     const d = window.__dbg;
     d.syncSpec();
     const it = d.spec.items.find((i) => i.id === 'rug');
-    /* 与页面 cameraGroundPoint() 同一口径：相机前向与库 y=0 的交点 → 场景 Z-up */
+    /* 与页面 cameraGroundPoint() 同一口径：相机前向与地面（z=0）的交点。
+       库的世界与场景同为 Z-up，相机坐标就是场景坐标，不用再换轴。 */
     const dir = d.camera.getWorldDirection(new d.THREE.Vector3());
-    const hit = d.camera.position.clone().addScaledVector(dir, -d.camera.position.y / dir.y);
+    const hit = d.camera.position.clone().addScaledVector(dir, -d.camera.position.z / dir.z);
     return {
       item: JSON.parse(JSON.stringify(it)),
       mat: JSON.parse(JSON.stringify(d.spec.materials[`rug-s0`] ?? null)),
-      ground: [Math.round(hit.x * 1e4) / 1e4, Math.round(-hit.z * 1e4) / 1e4],
+      ground: [Math.round(hit.x * 1e4) / 1e4, Math.round(hit.y * 1e4) / 1e4],
       count: d.spec.items.length,
     };
   });
@@ -108,7 +109,7 @@ try {
   assert.deepEqual(r.copy.materials, expected.item.materials.map((m) => m === 'rug-s0' ? `${copyId}-s0` : m),
     '拷贝的槽位材质应改挂到新 id 名下');
   assert.deepEqual(r.mat, expected.mat, '拷贝的具名槽材质内容应与原件一致');
-  assert.deepEqual(r.lib, [r.copy.pos[0], r.copy.pos[2], -r.copy.pos[1]], '库矩阵应是场景 Z-up 的换算');
+  assert.deepEqual(r.lib, r.copy.pos, '库矩阵与场景同坐标（Z-up），不该再换算');
   assert.ok(r.ui.name.includes('副本'), `拷贝应自动选中：${r.ui.name}`);
   assert.equal(r.ui.slot, 'base:boucle', '拷贝的槽位材质应显示在面板里');
   assert.equal(r.ui.whole, '已覆盖', '拷贝的整件覆盖应显示在面板里');
