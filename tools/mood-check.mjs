@@ -3,7 +3,7 @@
  *
  * 断言分三层，缺一层就只是"数字对了画面没变"：
  *   1. 曲线：24 小时扫一遍，白天/黑夜的强度与环境单调、相邻时刻不跳变
- *   2. 通道：拖滑轨真的把 setLights / setEnv 落下去了（读回 renderer.env、零告警、
+ *   2. 通道：拖滑轨真的把 setLights / setRender 落下去了（读回 renderer.imaging、零告警、
  *      rebuilds 不涨 —— 证明没重建场景）
  *   3. 画面：白天与深夜的像素真的不一样（地板亮度、窗光色温、整图差异）
  *
@@ -53,9 +53,9 @@ try {
     d.camera.position.set(5.4, 5, 9.6);
     d.controls.target.set(-1, 0.85, 0.3);
     d.controls.update();
-    d.setPipeline({ dofOn: false });
+    d.setRender({ dofOn: false });
     /* 钉死像素比：自适应会在截图密集时降档，像素断言就不能比了 */
-    d.setQuality({ dprCap: 1 });
+    d.setRender({ dprCap: 1 });
   });
 
   const shot = async (name) => {
@@ -70,8 +70,9 @@ try {
     return {
       hour: s.hour, phase: s.phase, key: s.key, dir: s.dir, intensity: s.intensity,
       color: `#${s.color.getHexString()}`, env: s.env, exposure: s.exposure,
-      glow: `#${s.glow.color.getHexString()}`, glowI: s.glow.intensity, lamp: s.lamp,
-      sunAlt: s.sunAlt, envLive: window.__dbg.renderer.env,
+      sunAlt: s.sunAlt, envLive: window.__dbg.renderer.imaging,
+      /* 灯不归 mood 了：每盏灯自己一条时刻曲线（见 tools/lamp-check.mjs）。
+         这里只留"天光那一路"的快照，画面亮度差异仍由下面的像素断言兜底。 */
     };
   });
 
@@ -88,7 +89,22 @@ try {
     const range = r('#mood input');
     const knob = r('#mood .mknob');
     const head = document.querySelector('#moodHead') ?? document.querySelector('#mood');
+    /* 拖动中的光标不能带 transition：每个 input 事件都会重启过渡，圆点会永远
+       落后指针（看起来发涩/发飘）。这里量两件事：计算样式里没有过渡、且拖到最右
+       时光标中心立刻就是轨道右端（有过渡的话此刻还停在半路）。 */
+    const knobEl = document.querySelector('#mood .mknob');
+    const cs = getComputedStyle(knobEl);
+    const rangeEl = document.querySelector('#mood input');
+    const keep = rangeEl.value;
+    rangeEl.value = '1440';
+    rangeEl.dispatchEvent(new Event('input', { bubbles: true }));
+    const kNow = knobEl.getBoundingClientRect(), rNow = rangeEl.getBoundingClientRect();
+    const trackGap = (kNow.left + kNow.width / 2) - rNow.right;
+    rangeEl.value = keep;
+    rangeEl.dispatchEvent(new Event('input', { bubbles: true }));
     return { mood: r('#mood'), panel: r('#panel'), card: r('#card'), range, knob,
+      knobTransition: `${cs.transitionProperty} ${cs.transitionDuration}`,
+      knobTrackGap: +trackGap.toFixed(1),
       onTop: document.elementFromPoint(head.getBoundingClientRect().x + 40, head.getBoundingClientRect().y + 14)
         ?.closest('#mood') != null };
   });
@@ -100,6 +116,10 @@ try {
   assert.ok(box.mood.x >= box.panel.right + 8, '不能压住左侧渲染参数面板');
   assert.ok(box.range.w > 200 && box.range.h >= 18, `滑轨尺寸异常 ${box.range.w}×${box.range.h}`);
   assert.ok(box.knob.x >= box.mood.x - 0.5 && box.knob.right <= box.mood.right + 0.5, '光标跑到控件外面了');
+  assert.ok(box.knobTransition.endsWith('0s'),
+    `环境时间光标带过渡（${box.knobTransition}）：拖动时它会一直落后指针，看起来发涩`);
+  assert.ok(Math.abs(box.knobTrackGap) <= 1.5,
+    `拖到最右时光标中心离轨道右端还差 ${box.knobTrackGap}px（有过渡/定位没跟上）`);
 
   /* ── 2. 曲线：24 小时扫一遍 ── */
   const curve = await page.evaluate(() => {
@@ -109,7 +129,7 @@ try {
       /* moodAt 不是全局变量：从已经应用过的 snapshot 拿不到历史，所以用滑轨采一遍 */
       window.__dbg.mood.set(h);
       const s = window.__dbg.mood.snapshot();
-      out.push({ h, key: s.key, I: s.intensity, env: s.env, glowI: s.glow.intensity,
+      out.push({ h, key: s.key, I: s.intensity, env: s.env,
         dir: s.dir, color: s.color.getHex() });
     }
     return out;
@@ -152,8 +172,8 @@ try {
   assert.equal(night.hour, 20.5, '滑轨输入没有落到 hour 上');
   assert.equal(await page.evaluate(() => window.__dbg.stats().rebuilds), before,
     '拖时间不应该重建场景');
-  assert.ok(Math.abs(night.envLive.intensity - night.env) < 1e-6,
-    `setEnv 没落地：state=${night.env} 库=${night.envLive.intensity}`);
+  assert.ok(Math.abs(night.envLive.environmentIntensity - night.env) < 1e-6,
+    `setRender 的环境强度没落地：state=${night.env} 库=${night.envLive.environmentIntensity}`);
   assert.ok(Math.abs(night.envLive.exposure - night.exposure) < 1e-6, '曝光没落地');
 
   /* ── 3.5 阴影不脱落：拖过滑轨（placeSun 重摆太阳）后，灯必须还在
@@ -183,7 +203,7 @@ try {
   });
   const day = await snap();
   assert.equal(day.key, 'sun');
-  assert.ok(day.envLive.intensity > 0.9, '白天的环境强度应该回到 1 附近');
+  assert.ok(day.envLive.environmentIntensity > 0.9, '白天的环境强度应该回到 1 附近');
 
   /* 灯槽告警：字段写错（比如给 sun 发 pos）会在这里冒出来 */
   const warns = await page.evaluate(() => ({
@@ -218,12 +238,21 @@ try {
   await setHour(22.5);
   const nightPng = await shot('night');
 
-  /* 客厅地板（避开家具与地毯）：白天明显比深夜亮 */
   const FLOOR = [560, 360, 700, 420];
   const WIN = [500, 140, 620, 205];
+  /* 房间没有天花板：抬头就是天。窗变成真洞之后，"现在几点"最直接的信号在这里 ——
+     白天是一片亮蓝，深夜是近黑。以前这个信号来自那块发光窗板，板没了就该改看天。 */
+  const SKY = [300, 20, 900, 80];
+  const daySky = luma(avg(dayPng, ...SKY));
+  const nightSky = luma(avg(nightPng, ...SKY));
+  assert.ok(daySky > nightSky + 0.10,
+    `白天与深夜的天空亮度差太小：day=${daySky.toFixed(3)} night=${nightSky.toFixed(3)}`);
+
+  /* 地板：白天仍然更亮。差得比"发光窗板"时代小 —— 窗外不再是一块被调亮的自发光板，
+     而深夜的室内灯本来就照着地板（这正是真实的样子）。 */
   const dayFloor = luma(avg(dayPng, ...FLOOR));
   const nightFloor = luma(avg(nightPng, ...FLOOR));
-  assert.ok(dayFloor > nightFloor + 0.12,
+  assert.ok(dayFloor > nightFloor + 0.09,
     `白天与深夜的地板亮度差太小：day=${dayFloor.toFixed(3)} night=${nightFloor.toFixed(3)}`);
 
   /* 窗光色温：黄昏偏暖（R−B 大），正午偏冷 */
@@ -255,7 +284,7 @@ try {
   assert.ok(Math.abs(back - 9.5) < 1e-3, `setView 没把时刻摆回去：${back}`);
 
   assert.deepEqual(errors, [], `页面报错：${errors.join(' | ')}`);
-  console.log('[mood] ok  曲线连续 · 滑轨/预设/按钮 · setLights+setEnv 落地且不重建 · 三时段像素可分 · 视角往返');
+  console.log('[mood] ok  曲线连续 · 滑轨/预设/按钮 · setLights+setRender 落地且不重建 · 三时段像素可分 · 视角往返');
 } finally {
   await browser.close();
 }

@@ -172,7 +172,7 @@ try {
 
     const at = (dprCap) => page.evaluate(async (cap) => {
       const d = window.__dbg;
-      d.setQuality({ dprCap: cap });           // 手动 = 停掉页面自己的自适应
+      d.setRender({ dprCap: cap });           // 手动 = 人决定，不让页面自己改回去
       await new Promise((r) => setTimeout(r, 400));
       const cv = document.querySelector('canvas');
       return { buffer: d.stats().buffer, canvas: [cv.width, cv.height], css: [cv.clientWidth, cv.clientHeight] };

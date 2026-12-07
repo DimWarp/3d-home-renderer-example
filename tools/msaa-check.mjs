@@ -1,7 +1,7 @@
 /**
  * MSAA 档位有效性验收（回归）。
  *
- * 历史 bug：topologyKey 漏了 msaa，setPipeline({msaa}) 走进「uniform 即时生效」
+ * 历史 bug：topologyKey 漏了 msaa，setRender({msaa}) 走进「uniform 即时生效」
  * 分支只改参数对象，composer 主缓冲的 samples 永远是建管线那一刻的值（默认 0）——
  * 调 2/4 完全没效果。
  *
@@ -48,13 +48,13 @@ try {
     d.controls.target.set(-2.3, 0.6, -1.4);
     d.controls.update();
     d.setStats({ enabled: false });
-    d.setQuality({ dprCap: 1 });   // 钉死像素比：自适应会按负载改分辨率，MSAA 的像素统计就飘了
+    d.setRender({ dprCap: 1 });   // 钉死像素比：自适应会按负载改分辨率，MSAA 的像素统计就飘了
     d.select('sofa');          // 蓝色描边 = 纯几何高对比边缘，是 MSAA 的主场
   });
   await new Promise((r) => setTimeout(r, 600));
 
   const shot = async (msaa) => {
-    await page.evaluate((m) => window.__dbg.setPipeline({ msaa: m }), msaa);
+    await page.evaluate((m) => window.__dbg.setRender({ msaa: m }), msaa);
     await new Promise((r) => setTimeout(r, 500));   // 管线重建 + 稳定
     const b64 = await page.screenshot({ encoding: 'base64' });
     return PNG.sync.read(Buffer.from(b64, 'base64'));
@@ -85,14 +85,15 @@ try {
     `msaa=4 的中间灰占比（${(e4.ratio * 100).toFixed(2)}%）没有显著高于 msaa=0（${(e0.ratio * 100).toFixed(2)}%）—— samples 没生效`);
   assert.ok(e4.mid > e0.mid * 2, `msaa=4 的中间像素数（${e4.mid}）应远多于 msaa=0（${e0.mid}）`);
 
-  /* 恢复默认档，顺便确认面板 describe 的 def 跟着走（面板重开时显示当前值） */
-  await page.evaluate(() => window.__dbg.setPipeline({ msaa: 0 }));
-  const def = await page.evaluate(() => {
-    const desc = window.__dbg.describe();
-    const p = desc.params.find((x) => x.key === 'pipeline.msaa');
-    return p ? p.def : null;
+  /* 恢复默认档，顺便确认面板 describe 的 value 跟着走（面板重开时显示当前值）。
+     def 是出厂默认、value 才是活值 —— 两者混成一个字段就再也做不了"恢复默认"。 */
+  await page.evaluate(() => window.__dbg.setRender({ msaa: 0 }));
+  const mm = await page.evaluate(() => {
+    const p = window.__dbg.describe().params.find((x) => x.key === 'msaa');
+    return p ? { value: p.value, def: p.def } : null;
   });
-  assert.equal(def, 0, `describe 的 msaa def 应反映当前值，实际 ${def}`);
+  assert.equal(mm?.value, 0, `describe 的 msaa value 应反映当前值，实际 ${mm?.value}`);
+  assert.notEqual(mm.def, undefined, 'describe 的 def 应是出厂默认值');
 
   console.log('[msaa] ok  msaa 0→4 中间过渡像素显著增加（samples 真的进了主缓冲）');
 } finally {

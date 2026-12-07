@@ -160,7 +160,7 @@ try {
 
   await page.goto(url, { waitUntil: 'load', timeout: 120000 });
   await page.waitForFunction(() => window.__dbg?.objects?.length > 0, { timeout: 90000 });
-  await page.evaluate(() => window.__dbg.setQuality({ dpr: 1 }));
+  await page.evaluate(() => window.__dbg.setRender({ dprCap: 1 }));
   await sleep(800);
 
   /* ── 1. 刚加载：地板（场景里只写了 pattern）在面板上就该显示"板条" ── */

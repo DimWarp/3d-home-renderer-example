@@ -10,6 +10,10 @@
  * 统计两者在纯地板区域的逐像素差。**只比同一套 shader 的两种采样密度**，
  * 所以它衡量的是走样，不是画风。
  *
+ * 另有第二项：**跟随旋转**（人字拼）近景下缝边不能出锯齿。整体凹凸是"绕板心转"的，
+ * 板心在缝两侧不同 → 噪声采样在缝上不连续，dFdx 出尖峰，法线被掰出一排锯齿；
+ * 它只改光照、不改覆盖率，上面那组指标抓不到，所以单独用近景机位量。
+ *
  * 用法：node tools/pattern-aa-check.mjs [url]
  */
 import assert from 'node:assert/strict';
@@ -28,6 +32,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** 纯地板区域（1280×720 坐标）：避开沙发、墙、地毯 */
 const RECT = [140, 360, 700, 660];
+/** 近景机位（俯看地板，整体凹凸在这一档是满强度）：用来看"跟随旋转"在缝边的表现 */
+const CLOSE_CAM = { pos: [0.873, 2.747, 3.097], target: [0.333, -0.754, 1.184] };
+const CLOSE_RECT = [420, 330, 900, 700];
 
 const downsample2x = (img) => {
   const w = Math.floor(img.width / 2), h = Math.floor(img.height / 2);
@@ -45,8 +52,8 @@ const downsample2x = (img) => {
   return out;
 };
 
-const errorStats = (a, b) => {
-  const [x0, y0, x1, y1] = RECT;
+const errorStats = (a, b, rect = RECT) => {
+  const [x0, y0, x1, y1] = rect;
   const ds = [];
   for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
     const i = (y * a.width + x) * 4;
@@ -63,7 +70,7 @@ const errorStats = (a, b) => {
 
 const shoot = async (page, scale, path) => {
   await page.setViewport({ width: 1280 * scale, height: 720 * scale, deviceScaleFactor: 1 });
-  await page.evaluate(() => window.__dbg.setQuality({ dpr: 1, dprCap: 1 }));
+  await page.evaluate(() => window.__dbg.setRender({ dprCap: 1 }));
   await sleep(1100);
   await page.screenshot({ path });
   return PNG.sync.read(fs.readFileSync(path));
@@ -84,13 +91,13 @@ try {
     d.camera.position.set(-0.6, 1.15, 2.6);
     d.controls.target.set(-2.6, 0, -0.6);
     d.controls.update();
-    d.setPipeline({ aoOn: false, fogOn: false, bloomOn: false });
+    d.setRender({ aoStrength: 0, fogOn: false, bloomOn: false });
     document.querySelectorAll('#ui,#panel,#card,#mood,#hud,#copyView')
       .forEach((e) => { e.style.display = 'none'; });
     /* 地毯盖住大半地板，而且它自己的贴图也在走样，干扰判断 */
     /* 地毯盖住大半地板，而且它自己的贴图也在走样 —— 不藏掉，基线的 p99 会被它抬到 4 */
     d.renderer.patch([{ op: 'visible', id: 'rug', visible: false }]);
-    d.setQuality({ dpr: 1, dprCap: 1 });
+    d.setRender({ dprCap: 1 });
   });
   await sleep(900);
 
@@ -110,6 +117,36 @@ try {
   const tile = await measure('tile', 'tile');
   /* 人字拼的缝全是 45° 斜线，是这套带限逻辑最吃紧的一种（斜缝的 fwidth 各向异性最明显） */
   const herring = await measure('herringbone', 'herringbone');
+
+  /* ── 跟随旋转：整体凹凸在缝边不能出锯齿 ─────────────────────────────
+     跟随旋转是"绕每块板的板心转"，板心在缝两侧不同 → 噪声采样位置在缝上不连续，
+     dFdx(噪声) 是尖峰，法线会被掰出一排锯齿（只改光照、不改覆盖率，上面那组
+     指标抓不到）。近景机位下分别测"跟随旋转"和"跟随旋转 + 关掉整体凹凸"：
+     两者之差就是这一层的代价，正常应 ≈0；退回老写法会到 0.1 以上。 */
+  const closeMeasure = async (label, params) => {
+    await page.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1 });
+    await page.evaluate((p) => {
+      const d = window.__dbg;
+      /* 阴影边缘的像素差远大于缝边，会把这条指标冲掉；这一项只看缝边，关阴影 */
+      d.setRender({ shadowLights: 0 });
+      d.camera.position.set(...p.cam.pos);
+      d.controls.target.set(...p.cam.target);
+      d.camera.fov = 34; d.camera.updateProjectionMatrix(); d.controls.update();
+      d.renderer.patch([{ op: 'materialParams', id: 'floor', slot: 0, params: p.params }]);
+    }, { cam: CLOSE_CAM, params });
+    await sleep(700);
+    const a = await shoot(page, 1, `.cache/aa-close-${label}-1x.png`);
+    const b = downsample2x(await shoot(page, 2, `.cache/aa-close-${label}-2x.png`));
+    return errorStats(a, b, CLOSE_RECT);
+  };
+  const HB = { overlayTexture: 'herringbone', overlayLength: 0.6, overlayWidth: 0.12, overlaySeam: 0.003 };
+  const closeFollow = await closeMeasure('follow', { ...HB, overlayPose: 'followRotate' });
+  const closeFlat = await closeMeasure('follow-flat', { ...HB, overlayPose: 'followRotate', unevennessAmount: 0 });
+  const grainCost = +(closeFollow.mean - closeFlat.mean).toFixed(2);
+  await page.evaluate(() => window.__dbg.setRender({ shadowLights: 2 }));
+  assert.ok(grainCost <= 0.06,
+    `跟随旋转让缝边多出 ${grainCost} 的像素差（≤0.06）：整体凹凸绕板心转，`
+    + `噪声采样在缝上不连续 → 法线出锯齿（h3dPatFade 没生效？）`);
 
   /* 整层关掉是基线（基底本身已经烘焙过，只剩几何边缘的一点差） */
   assert.ok(none.p99 <= 4, `基线（无纹样）就有 p99=${none.p99}，先查基底烘焙`);
@@ -142,9 +179,13 @@ try {
   assert.ok(!shader.frag.includes('h3dPatHeight'), '还在对纹样高度做 dFdx —— 缝边会有 2px 拉链齿');
   assert.ok(shader.vert.includes('instanceMatrix * h3dWp4'), 'vH3dWPos 漏了 instanceMatrix（合批实例的切基会歪）');
   assert.ok(shader.frag.includes('gLod'), '解析梯度没有按距离收掉，远景地板会闪');
+  assert.ok(shader.frag.includes('h3dPatFade'), '整体凹凸没有"缝边收手"（缝边会出锯齿）');
+  assert.ok(/h3dDslope \*= h3dPatFade/.test(shader.frag), '缝边收手没接在整体凹凸的法线上');
+  assert.ok(/min\(h3dD, 0\.7\) \* h3dPatFade/.test(shader.frag), '缝边收手没接在整体凹凸的颜色调制上');
 
   console.log(`[aa] ok  基线 p99 ${none.p99} · 板条 ${plank.p99} · 方砖 ${tile.p99}`
-    + ` · 人字拼 ${herring.p99}（均值 ${none.mean}/${plank.mean}/${tile.mean}/${herring.mean}）`);
+    + ` · 人字拼 ${herring.p99}（均值 ${none.mean}/${plank.mean}/${tile.mean}/${herring.mean}）`
+    + ` · 跟随旋转缝边代价 ${grainCost}`);
 } finally {
   await browser.close();
 }

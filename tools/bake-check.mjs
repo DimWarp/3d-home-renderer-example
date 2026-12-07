@@ -96,8 +96,8 @@ try {
     d.camera.position.set(-2.2, 1.35, 1.6);
     d.controls.target.set(-1.0, 0.0, -1.2);
     d.controls.update();
-    d.setPipeline({ aoOn: false, fogOn: false, bloomOn: false });
-    d.setQuality({ dprCap: 1 });
+    d.setRender({ aoStrength: 0, fogOn: false, bloomOn: false });
+    d.setRender({ dprCap: 1 });
     document.querySelectorAll('#ui,#panel,#card,#mood,#hud,#copyView').forEach((e) => { e.style.display = 'none'; });
   });
   const shot = async () => {

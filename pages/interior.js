@@ -100,11 +100,23 @@ renderer.setCamera(camera);
    截图工具的 views.json 用 `off: ["dof"]` 就关它，用来看材质细节。
    景深对焦跟着 controls.target 走 —— 库只认识包围盒中心，
    而"用户正在看哪里"只有调用者知道（这也是 legacy 的做法）。 */
+/* 调色没有总开关了：关掉这一趟什么都省不到，"关"就是五系数归中性。
+   这里保留一个页面级的 grade 开关，落地时写中性值 —— 语义和以前一样，代价不同。 */
+const GRADE = { contrast: 1.06, saturation: 0.95, temperature: 0, lift: 0.024, vignette: 0.28 };
+const GRADE_OFF = { contrast: 1, saturation: 1, temperature: 0, lift: 0, vignette: 0 };
+const gradePatch = (on) => {
+  const g = on ? GRADE : GRADE_OFF;
+  return {
+    gradeContrast: g.contrast, gradeSaturation: g.saturation, gradeTemperature: g.temperature,
+    gradeLift: g.lift, gradeVignette: g.vignette,
+  };
+};
+
 const passes = { ao: true, bloom: true, grade: true, dof: true, fog: true };
-const syncPasses = () => renderer.setPipeline({
+const syncPasses = () => renderer.setRender({
   aoStrength: passes.ao ? 2.6 : 0,
   bloomOn: passes.bloom,
-  gradeOn: passes.grade,
+  ...gradePatch(passes.grade),
   dofOn: passes.dof,
   fogOn: passes.fog,
   dofFocus: Math.max(0.5, camera.position.distanceTo(controls.target)),
@@ -115,7 +127,7 @@ if (q.has('noao')) passes.ao = false;
 if (q.has('nobloom')) passes.bloom = false;
 syncPasses();
 controls.addEventListener('change', () => {
-  renderer.setPipeline({ dofFocus: Math.max(0.5, camera.position.distanceTo(controls.target)) });
+  renderer.setRender({ dofFocus: Math.max(0.5, camera.position.distanceTo(controls.target)) });
 });
 
 /* ── 参数面板：全部从 describe() 生成 ─────────────────────────────
@@ -124,26 +136,22 @@ controls.addEventListener('change', () => {
    正好对应 describe() 的 affects 字段。 */
 const desc = renderer.describe();
 const ui = document.getElementById('ui');
-const currentPipeline = renderer.pipeline;
+/* 参数名不再带前缀：describe 的 key 就是 setRender 的键 */
 const state = Object.fromEntries(desc.params
   .filter(p => p.scope === 'render')
-  .map(p => {
-    const k = p.key.replace(/^pipeline\./, '');
-    const v = currentPipeline[k] ?? p.def;
-    return [p.key, Array.isArray(v) ? [...v] : v];
-  }));
+  .map(p => [p.key, Array.isArray(p.value) ? [...p.value] : p.value]));
 
-const patchKey = key => key.replace(/^pipeline\./, '');
+const patchKey = key => key;
 const fmt = v => typeof v === 'number' && !Number.isInteger(v) ? v.toFixed(2) : String(v);
 const commit = (key, value) => {
   state[key] = value;
-  renderer.setPipeline({ [patchKey(key)]: value });
+  renderer.setRender({ [patchKey(key)]: value });
   const k = patchKey(key);
   if (k === 'aoStrength') passes.ao = value > 0;
   if (k === 'bloomOn') passes.bloom = Boolean(value);
   if (k === 'fogOn') passes.fog = Boolean(value);
   if (k === 'dofOn') passes.dof = Boolean(value);
-  if (k === 'gradeOn') passes.grade = Boolean(value);
+  if (k === 'gradeContrast') passes.grade = true;
   refreshRequires();
 };
 

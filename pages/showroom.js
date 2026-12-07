@@ -9,6 +9,7 @@
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createDust } from './dust.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
@@ -17,6 +18,8 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { HomeRenderer } from '3d-home-renderer';
 import { createMood, moodAt } from './mood.js';
+import { createLightGizmos } from './lights.js';
+import { createLampEditor } from './lampedit.js';
 
 const hud = document.getElementById('hud');
 const canvas = document.getElementById('view');
@@ -25,6 +28,9 @@ const canvas = document.getElementById('view');
 const spec = await (await fetch('../scenes/showroom.json', { cache: 'no-store' })).json();
 /* 落盘快照：复制视角时判断"场景有没有未保存的改动"（改了的话贴给我的机位也对不上） */
 let specAtLoad = JSON.stringify(spec);
+/* 观看设置单独一份文件（机位 / 渲染参数 / 时刻）。旧版把它们混在场景文件里，
+   所以读不到时退回用 spec.env 里那几个字段当初始值 —— 旧仓库照样能开。 */
+const savedView = await loadViewFile();
 
 /* ── 几何工具 ─────────────────────────────────────── */
 
@@ -325,16 +331,105 @@ function stopLoadBeat() {
   if (loadBeat) { clearInterval(loadBeat); loadBeat = 0; }
 }
 
+/**
+ * 没有 UV 的 GLB 补一套 UV：按顶点法线做**盒式投影**，单位是米。
+ *
+ * 为什么不能填 0（原来那版就是填 0）：程序化基底的纹样全部按 `uv × uvMeters` 取样，
+ * 所有顶点 UV 都是 (0,0) 时整个面取到的是同一个点 —— 换什么材质都是纯色，
+ * 贴图也一样（永远采样那张图的同一个 texel）。而"Blender 里没展 UV 直接导出"
+ * 是很常见的情况（当前场景的 wardrobe-100 就是这样，只有 POSITION/NORMAL）。
+ *
+ * 米制口径与 `makeShape` 一致：写进去的 uv 满足 `uv × uvMeters = 米`，
+ * 所以一块料在柜子上和在茶几上一样大。法线选主轴（|x|/|y|/|z| 谁大用谁），
+ * 其余两轴直接拿位置当 UV —— 盒子类家具没有拉伸，斜面上会有轻微接缝，
+ * 但没有 UV 的时候这是唯一不需要展 UV 的通用解。
+ */
+function boxUv(g, uvMeters) {
+  const pos = g.getAttribute('position');
+  const nrm = g.getAttribute('normal');
+  const uv = new Float32Array(pos.count * 2);
+  const [mx, my] = uvMeters;
+  for (let i = 0; i < pos.count; i++) {
+    const ax = Math.abs(nrm.getX(i)), ay = Math.abs(nrm.getY(i)), az = Math.abs(nrm.getZ(i));
+    let u, v;
+    if (ax >= ay && ax >= az) { u = pos.getZ(i); v = pos.getY(i); }
+    else if (ay >= az) { u = pos.getX(i); v = pos.getZ(i); }
+    else { u = pos.getX(i); v = pos.getY(i); }
+    uv[i * 2] = u / mx;
+    uv[i * 2 + 1] = v / my;
+  }
+  return new THREE.BufferAttribute(uv, 2);
+}
+
+/**
+ * 这一段动画到底能不能让东西动起来。
+ *
+ * Sketchfab 导出的资产常带一段"什么都没动"的 Take：单通道、单关键帧，时间轴只有一个点。
+ * 留着它是有代价的 —— 有 clip 就走 actors 节点树渲染（见下面 hierarchy 的注释），
+ * 而节点树用的是 GLB 原始 three 材质，面板里的槽位材质永远不生效。
+ * 判定用"有没有第二个关键时刻"：不会动的片段当没有。
+ */
+const canAnimate = (clip) => clip.tracks.some((t) => t.times.length > 1);
+
+/**
+ * 把 KHR_materials_pbrSpecularGlossiness 补成金属-粗糙度。
+ *
+ * 这个扩展 Khronos 已归档，three 从 r155 起不再解析：GLTFLoader 会静默跳过它，
+ * 留下一个"基色纯白 + metalness 1 + 没有贴图"的默认材质，画面上就是一块白模
+ * （控制台只有一句 `Unknown extension "KHR_materials_pbrSpecularGlossiness"`）。
+ * 文件本身并不缺贴图 —— diffuse 图还在 GLB 里，只是没人去取。
+ *
+ * 这里用 loader 自己的 parser（json + associations）把 diffuse 贴图与光泽度捞回来，
+ * 在遍历 asset 之前写进那三个材质，后面 fileMats 的读取逻辑不用动。
+ *
+ * ponytail: 只取 diffuse 与 glossiness；彩色 specular（真金属）会被当成介质，
+ * 金属件偏哑。要精确转换就在导出侧换成 metallic-roughness。
+ */
+async function recoverSpecGloss(gltf) {
+  const parser = gltf.parser;
+  const defs = parser?.json?.materials ?? [];
+  const KEY = 'KHR_materials_pbrSpecularGlossiness';
+  if (!defs.some((d) => d.extensions?.[KEY])) return 0;
+
+  const targets = [];
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      if (!m) continue;
+      const i = parser.associations.get(m)?.materials;
+      const ext = typeof i === 'number' ? defs[i]?.extensions?.[KEY] : null;
+      if (ext) targets.push([m, ext]);
+    }
+  });
+
+  for (const [m, ext] of targets) {
+    const [r, g, b] = ext.diffuseFactor ?? [1, 1, 1];
+    m.color.setRGB(r, g, b);
+    /* 白 specular 是介质高光；当金属处理会让整件发灰。只有彩色 specular 才算金属 */
+    const spec = ext.specularFactor ?? [1, 1, 1];
+    const colored = Math.abs(spec[0] - spec[1]) > 0.02 || Math.abs(spec[1] - spec[2]) > 0.02;
+    m.metalness = colored ? Math.max(...spec) : 0;
+    m.roughness = 1 - (typeof ext.glossinessFactor === 'number' ? ext.glossinessFactor : 1);
+    if (ext.diffuseTexture) m.map = await parser.getDependency('texture', ext.diffuseTexture.index);
+  }
+  console.info(`[glb] ${targets.length} 个材质用了已归档的 specular-glossiness，已按 diffuse 转换`);
+  return targets.length;
+}
+
 async function loadGlb(desc, texId) {
   /* 自己 fetch 再 parse：要拿字节数做进度（见 fetchGlb 的注释）。
      loader.parseAsync 与 loadAsync 返回同一种对象，后面完全不变。 */
   const gltf = await fetchGlb(desc);
   gltf.scene.updateMatrixWorld(true);
+  await recoverSpecGloss(gltf);
+
+  /* 不会动的片段先摘掉：它决定这件走哪条渲染路径（见返回值的 hierarchy） */
+  const clips = gltf.animations.filter(canAnimate);
 
   /* 轨道绑定用 node.name，没名字就用 node.uuid（见 GLTFLoader._createAnimationTracks）。
      clone() 会换 uuid，所以没名字的节点先补一个稳定名字，并同步改轨道名 ——
      否则播放时 PropertyBinding 找不到目标，画面一动不动。 */
-  if (gltf.animations.length) {
+  if (clips.length) {
     const renamed = new Map();
     let nodeNo = 0;
     gltf.scene.traverse((o) => {
@@ -343,7 +438,7 @@ async function loadGlb(desc, texId) {
       renamed.set(o.uuid, name);
       o.name = name;
     });
-    for (const clip of gltf.animations) {
+    for (const clip of clips) {
       for (const track of clip.tracks) {
         for (const [uuid, name] of renamed) {
           if (track.name === uuid || track.name.startsWith(`${uuid}.`)) {
@@ -363,6 +458,8 @@ async function loadGlb(desc, texId) {
      glTF 的 metallicRoughness 与 occlusion 通常是同一张图（ORM 打包），
      所以按 `orm` 一张喂三槽，剩下的不与它重合的 AO 才单独给。 */
   const fileMats = [];
+  /* 没有 UV 的网格数：下面要按位置补一套米制投影，顺便报一行（见 boxUv） */
+  let noUv = 0;
   gltf.scene.traverse((o) => {
     if (!o.isMesh) return;
     /* GLTFLoader 每个 primitive 建一个 Mesh，所以 material 不会是数组；
@@ -408,11 +505,14 @@ async function loadGlb(desc, texId) {
     g.applyMatrix4(o.matrixWorld);
     if (!g.getAttribute('normal')) g.computeVertexNormals();
     if (!g.getAttribute('uv')) {
-      const n = g.getAttribute('position').count;
-      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n * 2), 2));
+      g.setAttribute('uv', boxUv(g, desc.uvMeters ?? [1, 1]));
+      noUv += 1;
     }
     parts.push(g);
   });
+  if (noUv) {
+    console.info(`[glb] ${desc.file}: ${noUv} 个网格没有 UV，已按位置生成米制盒式投影`);
+  }
   if (!parts.length) throw new Error(`GLB 里没有网格：${desc.file}`);
 
   /* 统一枢轴：让家具立在 y=0（或 z=0，Z-up 资产），水平居中。
@@ -474,13 +574,18 @@ async function loadGlb(desc, texId) {
     slots: parts.length,
     slotNames,
     uvMeters: desc.uvMeters ?? [1, 1],
+    /* 资产自带哪套 uv。GLB 里的 uv 是美术给文件贴图的摊平图（atlas 岛、任意尺度与朝向），
+       内建材质用它铺木纹毫无意义 —— 同一块"1.6×0.4m 橡木"在柜门上和在茶几上会变成
+       两种大小。声明 'box' 之后库按顶点位置做米制盒式投影（写进 uv1），只给内建材质用；
+       文件贴图照旧走资产自己的 uv。 */
+    uv: 'box',
     up: desc.up ?? 'y',
     fileMats,
     /* 动画片段：这一段是**资产级**元数据，来自 GLB 的 animations[]。
        three 给的是 AnimationClip[]，名字可能是空的，也可能带奇怪字符
        （示例的 ceiling_fan_free 里就有 `3|PlaneAction`）—— 所以对外用下标做稳定 key，
        名字只拿来显示。 */
-    animations: gltf.animations.map((clip, i) => ({
+    animations: clips.map((clip, i) => ({
       key: String(i),
       name: clip.name || `animation_${i}`,
       duration: clip.duration,
@@ -488,9 +593,9 @@ async function loadGlb(desc, texId) {
     })),
     /* 有动画就保留节点树：合并后的 geometry 已经拍平，AnimationClip 的轨道目标
        （节点 TRS / morph）在里面找不到对应物。带动画的物件改由 actors 挂载点渲染。 */
-    hierarchy: gltf.animations.length ? {
+    hierarchy: clips.length ? {
       scene: gltf.scene,
-      clips: gltf.animations,
+      clips,
       shift: [...shift],
     } : null,
   };
@@ -522,6 +627,9 @@ let fileMaterialIds = new Set();
 let onSceneReloaded = null;
 /** 环境时间（太阳/月亮）。底部才建，装配回调里用可选链 —— 初始装配早于它 */
 let mood = null;
+let lampEditor = null;
+/** 场景装配好了没有：灯还没建出来之前 setLights 只会刷警告 */
+let lampsReady = false;
 
 /* ── 动画（B 方案：调用者给节点树，库管时间轴）────────────────────────
  * 调用者只负责 clone 带动画 GLB 的节点树、挂到 renderer.actors，并把每件的 root
@@ -529,11 +637,16 @@ let mood = null;
  *   renderer.setAnimations([...]) 改状态，renderer.render(dt) 推进，
  *   renderer.describe().animations 给 UI 列片段，renderer.animations 读回状态。
  * 场景 JSON 只存 { clip, on, loop } 这类引用，不采样矩阵。 */
+/* 浮尘挂在 actors 上，但它不是场景内容：换场景不该把它连人带材质一起释放掉。
+   名字在这里写死一次，清 actors 时跳过它。 */
+const PERSISTENT_ACTOR = new Set(['h3d-dust']);
+
 /** 换场景前清掉 actors：几何/材质由调用者释放，贴图归库（随 setScene 释放） */
 function clearActors() {
   const geos = new Set();
   const mats = new Set();
   for (const child of [...renderer.actors.children]) {
+    if (PERSISTENT_ACTOR.has(child.name)) continue;
     child.traverse((o) => {
       if (!o.isMesh) return;
       if (o.geometry) geos.add(o.geometry);
@@ -640,7 +753,10 @@ function buildDoorAsset(item) {
 
   const halfW = DOOR_W / 2;
   const halfH = DOOR_H / 2;
-  const innerY = halfW - DOOR_FW;     // 门板靠合页那条边（场景 y）
+  /* 合页在哪根门框上（场景 y）：**负数** = 靠 −y 那根立柱。
+     写成正数的话，门板从 +0.40 再往 +y 铺 0.79m，整个门板落到洞外 0.8m，
+     正好卡进隔断里 —— 看起来就是"门穿墙了"。 */
+  const innerY = -(halfW - DOOR_FW);
   const lib = (x, y, z) => [x, z, -y];
 
   /* 框：左右两根 + 上框，合并成一份几何（一个槽） */
@@ -731,6 +847,54 @@ function tickDoor() {
   while (deg > 180) deg -= 360;
   while (deg < -180) deg += 360;
   door.angle = deg;
+}
+
+/**
+ * 光源实体要画的槽位（**库坐标**）。
+ *
+ * 太阳/月亮/半球光不参与：它们没有位置，只有一个方向，画出来是个假点。
+ * 位置与强度取**运行时读回**的那份（`renderer.lightsDebug`），场景文件里的
+ * `lights.slots` 只用来拿类型、锥角、靶点、面光尺寸这些形状参数。
+ */
+function lightGizmoEntries() {
+  const slots = ir.lights?.slots ?? [];
+  const live = new Map((renderer.lightsDebug ?? []).map((l) => [l.slot, l]));
+  const out = [];
+  for (let slot = 0; slot < slots.length; slot++) {
+    const sl = slots[slot];
+    if (!sl) continue;
+    if (sl.type !== 'point' && sl.type !== 'spot' && sl.type !== 'area') continue;
+    const dbg = live.get(slot);
+    const pos = dbg?.position ?? (sl.pos ? toLibArray(sl.pos) : null);
+    if (!pos) continue;
+    const e = {
+      slot,
+      type: sl.type,
+      color: sl.color ?? '#ffffff',
+      intensity: dbg?.intensity ?? sl.intensity ?? 1,
+      pos,
+      /* 库的口径就是 three 的口径：锥角是**弧度** */
+      angleDeg: typeof sl.angle === 'number' ? (sl.angle * 180) / Math.PI : 30,
+      distance: sl.distance ?? 0,
+      size: sl.size ?? undefined,
+    };
+    if (sl.target) e.target = toLibArray(sl.target);
+    if (sl.matrix) {
+      /* 面光的 matirx 是**场景坐标**（Z-up）：位置与朝向各转一次 */
+      const m = new THREE.Matrix4().fromArray(sl.matrix);
+      const p = new THREE.Vector3().setFromMatrixPosition(m);
+      const q = new THREE.Quaternion().setFromRotationMatrix(m);
+      e.pos = toLibArray([p.x, p.y, p.z]);
+      e.quaternion = FQ.clone().multiply(q).multiply(FQi).toArray();
+    }
+    out.push(e);
+  }
+  return out;
+}
+
+/** 场景换了就重建光源实体（和 proxies 一样，属于"场景的一份呈现"） */
+function syncLightGizmos() {
+  lightGizmos.sync(lightGizmoEntries());
 }
 
 /** 场景文件里的整件覆盖（example 自己的扩展字段，不是库的概念）接回库 */
@@ -976,6 +1140,12 @@ async function buildFromSpec() {
 
   warnings = renderer.setScene(nextIr);
   applyOverridesFromSpec();
+  syncLightGizmos();
+  /* setScene 把灯重置成 IR 里的初值，曲线那一步得重来一遍。
+     亮度与曲线来自场景文件，所以先 reinit 再从当前时刻落值。 */
+  lampsReady = true;
+  lampEditor?.reinit();
+  lampEditor?.applyAt();
 }
 
 async function reloadScene() {
@@ -1015,7 +1185,7 @@ function showFatal(err) {
    这不是库自动降的档 —— 库只暴露能省什么，换不换由调用者按实测决定。 */
 const LOW_Q = new URLSearchParams(location.search).get('q') === 'low';
 if (LOW_Q) {
-  renderer.setQuality({
+  renderer.setRender({
     dprCap: 1,          // 高分屏上这是填充率的第一杀手
     aoScale: 0.35,      // AO 半分辨率 → 三分之一
     shadowSize: 1024,   // 影子本来就软，1024 够
@@ -1026,6 +1196,8 @@ if (LOW_Q) {
 
 const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 200);
 camera.position.set(5.4, 5, 9.6);
+/* 光源实体（"显示光源"按钮）：默认关，挂在库的 overlay 上，不进物件统计 */
+const lightGizmos = createLightGizmos({ renderer, camera, canvas });
 const controls = new OrbitControls(camera, canvas);
 controls.target.set(-1, 0.85, 0.3);
 controls.enableDamping = true;
@@ -1037,12 +1209,12 @@ controls.update();
 renderer.setCamera(camera);
 /* AO 默认 2.6 会把墙角/接触处压得像黑洞，和 sense legacy（1.0）的柔和感差一大截。
    这是示例的审美口径，不写进库的 DEFAULT_PIPELINE（那是全局默认，别的调用者不该被改）。 */
-renderer.setPipeline({ dofFocus: camera.position.distanceTo(controls.target), aoStrength: 1.2 });
+renderer.setRender({ dofFocus: camera.position.distanceTo(controls.target), aoStrength: 1.2 });
 /* 阴影边缘保持 PCF：实测 VSM 半径 0.6~2 的收益（半影只有 1~2px）抵不过 light
    bleeding（窗框上冒亮线）+ 每盏灯两遍模糊。sense 的柔和感主要来自抬天光/补光，
-   不是 PCFSoft 的边缘。需要 VSM 时 setQuality({shadowSoftness:1, shadowRadius}) 即可。 */
+   不是 PCFSoft 的边缘。需要 VSM 时 setRender({shadowSoftness:1, shadowRadius}) 即可。 */
 controls.addEventListener('change', () => {
-  renderer.setPipeline({ dofFocus: Math.max(0.5, camera.position.distanceTo(controls.target)) });
+  renderer.setRender({ dofFocus: Math.max(0.5, camera.position.distanceTo(controls.target)) });
 });
 
 /* 画布尺寸变了要让帧窗口重新开始测（窗口拉大 = 填充率直接翻倍）。
@@ -1052,6 +1224,8 @@ const resize = () => {
   const w = canvas.clientWidth, h = canvas.clientHeight;
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
+  /* fat line 的线宽按像素算，画布尺寸变了要同步 resolution */
+  lightGizmos.syncResolution();
   onCanvasResize?.();
 };
 resize();
@@ -1290,9 +1464,14 @@ const caps = renderer.describe();
 /* 参数按**大项**（`describe().sections`）分组：一节 = 一个特性（AO / 阴影 / 辉光…），
    标题右侧是这一节的总开关，点标题折叠。以前按"即时生效 / 需要重建"分两段，
    结果 AO 半径和阴影预算挤在同一个筐里 —— 那是**代价**的分类，不是特性的分类。 */
-const renderParams = caps.params.filter((p) => p.scope === 'render' && p.type !== 'enum');
+/* 面板收哪些参数：render 作用域、不是派生值（对焦距离跟相机走，没有滑杆的意义）、
+   不是多态参数（`background` 有四种填法，需要一个专门的控件，收在"导出/导入"那一块）。
+   enum 要收 —— 色调映射、环境图都是下拉，漏掉它们等于库里加了参数面板看不见。 */
+const HIDE_FROM_PANEL = new Set(['background']);
+const renderParams = caps.params.filter((p) => p.scope === 'render'
+  && !p.derived && !HIDE_FROM_PANEL.has(p.key));
 const paramState = Object.fromEntries(renderParams.map(
-  (p) => [p.key, Array.isArray(p.def) ? [...p.def] : p.def],
+  (p) => [p.key, Array.isArray(p.value) ? [...p.value] : p.value],
 ));
 const paramRows = new Map();
 /* 每一节的折叠态；记忆在 localStorage 里，刷新后保持 */
@@ -1304,6 +1483,28 @@ const saveSec = () => {
 };
 
 const fmtNum = (v) => (typeof v === 'number' && !Number.isInteger(v) ? v.toFixed(2) : String(v));
+
+/* 枚举值的**显示名**。库给的是曲线名（aces / agx…），这些是渲染圈的黑话；
+   面板上给人看的中文在这里，库不该为了某个界面把所有语言的文案都塞进 schema。 */
+const OPTION_LABELS = {
+  toneMapping: {
+    aces: 'ACES（电影感，最通用）',
+    agx: 'AgX（高光不糊、保饱和）',
+    neutral: 'Neutral（最接近所见即所得）',
+    linear: 'Linear（不压高光，会过曝）',
+    cineon: 'Cineon（老胶片）',
+    reinhard: 'Reinhard（对比软）',
+    custom: '自定义（可调系数）',
+  },
+  shadowAlgorithm: {
+    pcf: 'PCF（硬边，便宜）',
+    vsm: 'VSM（宽半影）',
+  },
+  environment: {
+    'interior-day': '室内·白天',
+    'interior-night': '室内·夜晚',
+  },
+};
 
 /* ── 大项总开关 ────────────────────────────────────────────────────────
  * 值由库定义（`sections[].toggle`：bool 的关 = false，强度的关 = 0），页面不自己挑
@@ -1326,7 +1527,15 @@ const secIsOn = (sec) => {
 const rowEnabled = (p) => {
   const sec = caps.sections.find((s) => s.key === p.section);
   if (sec && !secIsOn(sec)) return false;
+  if (p.requiresValue) {
+    for (const [k, v] of Object.entries(p.requiresValue)) {
+      if (paramState[k] !== v) return false;
+    }
+  }
   return !p.requires || p.requires.every((k) => {
+    /* 不在面板上的依赖（比如 background：它有四种填法，收在导出那一块）
+       不能当成"关着"——否则依赖它的滑杆会永远置灰 */
+    if (!(k in paramState)) return true;
     const v = paramState[k];
     return typeof v === 'boolean' ? v : Number(v) > 0;
   });
@@ -1338,14 +1547,12 @@ const refreshDeps = () => {
     if (!row) continue;
     const ok = rowEnabled(p);
     row.classList.toggle('dis', !ok);
-    /* 一行可能有多个控件（辉光的三联数字就是三个）：只禁第一个的话，
-       整节关掉以后还能接着拖后两个 */
     for (const el of row.querySelectorAll('input, select')) el.disabled = !ok;
   }
 };
 
-/* 面板项分两类：管线（setPipeline）与画质（setQuality）。
-   两边都有校验，页面不替库决定 clamp —— 传原值、让库告警。 */
+/* 面板只调一个入口：`renderer.setRender({ [key]: value })`。
+   参数名就是 describe 的 key（不带前缀），校验与 clamp 都在库里 —— 传原值、让库告警。 */
 /** 把一行的控件值刷成 paramState（总开关改写参数时，滑杆不能还停在旧值上） */
 const syncRowValue = (p) => {
   const row = paramRows.get(p.key);
@@ -1354,8 +1561,6 @@ const syncRowValue = (p) => {
   if (p.type === 'bool') {
     const cb = row.querySelector('input[type=checkbox]');
     if (cb) cb.checked = Boolean(v);
-  } else if (p.type === 'vec3') {
-    [...row.querySelectorAll('input')].forEach((inp, i) => { inp.value = fmtNum(v[i]); });
   } else if (isSelect(p)) {
     const sel = row.querySelector('select');
     if (sel) sel.value = String(v);
@@ -1369,11 +1574,23 @@ const syncRowValue = (p) => {
 
 const applyParam = (p, value) => {
   paramState[p.key] = value;
-  const key = p.key.replace(/^(pipeline|quality)\./, '');
-  if (p.key.startsWith('quality.')) renderer.setQuality({ [key]: value });
-  else renderer.setPipeline({ [key]: value });
+  renderer.setRender({ [p.key]: value });
   syncRowValue(p);
+  if (p.key === 'toneMapping') refreshToneInfo?.();
   syncToggles();          // 改的可能正是某节的总开关（bool / 强度型都算）
+  refreshDeps();
+};
+
+/** 一批参数一次提交（重置一整节用）：只调一次 setRender，避免五个滑杆重建五次 */
+const applyBatch = (patch) => {
+  for (const p of renderParams) {
+    if (!(p.key in patch)) continue;
+    const v = patch[p.key];
+    paramState[p.key] = Array.isArray(v) ? [...v] : v;
+    syncRowValue(p);
+  }
+  renderer.setRender(patch);
+  syncToggles();
   refreshDeps();
 };
 
@@ -1399,8 +1616,14 @@ const setSection = (sec, on) => {
     if (secIsOn(sec)) lastOn.set(sec.key, paramState[p.key]);
   }
   const back = lastOn.get(sec.key);
+  /* 打开时回到"关掉之前那一档"；没有记忆就给一个**真的开着**的值。
+     以前这里回落到 `p.def` —— def 是出厂默认，景深出厂就是关，于是点开关等于
+     又写了一次关，看起来像"开关坏了"。 */
+  const onValue = typeof sec.toggle.off === 'boolean'
+    ? !sec.toggle.off
+    : (Number(p.def) > Number(sec.toggle.off) ? p.def : Number(sec.toggle.off) + 1);
   const value = on
-    ? (back !== undefined && back !== sec.toggle.off ? back : p.def)
+    ? (back !== undefined && back !== sec.toggle.off ? back : onValue)
     : sec.toggle.off;
   if (value === paramState[p.key]) { syncToggles(); refreshDeps(); return; }
   applyParam(p, value);
@@ -1408,19 +1631,21 @@ const setSection = (sec, on) => {
 
 /* `type:'int'` 且给了 options 的项是"几选一"（MSAA、阴影贴图边长），
    用下拉而不是滑杆：滑杆会产生 1536 这种不在 2 的幂上的值，库还得回头 snap。 */
-const isSelect = (p) => p.type === 'int' && Array.isArray(p.options) && p.options.length > 0;
+const isSelect = (p) => (p.type === 'int' || p.type === 'enum')
+  && Array.isArray(p.options) && p.options.length > 0;
 
 const rowHtml = (p) => {
   if (p.type === 'bool') {
     return { cls: 'row chk', html: `<label><input type="checkbox"><span>${p.label}</span></label>` };
   }
-  if (p.type === 'vec3') {
-    return { cls: 'row vec', html: `<span title="${p.label}">${p.label}</span><div class="vec3">${[0, 1, 2]
-      .map((i) => `<input type="number" step="0.01" data-i="${i}">`).join('')}</div>` };
+  if (p.type === 'color') {
+    return { cls: 'row', html: `<span title="${p.label}">${p.label}</span>`
+      + `<input type="color"><span class="val"></span>` };
   }
   if (isSelect(p)) {
+    const labels = OPTION_LABELS[p.key] ?? {};
     return { cls: 'row', html: `<span title="${p.label}">${p.label}</span><select>${p.options
-      .map((o) => `<option value="${o}">${o}</option>`).join('')}</select><span class="val"></span>` };
+      .map((o) => `<option value="${o}">${labels[o] ?? o}</option>`).join('')}</select><span class="val"></span>` };
   }
   return { cls: 'row', html: `<span title="${p.label}">${p.label}</span><input type="range" min="${p.min ?? 0}" `
     + `max="${p.max ?? 1}" step="${p.step ?? 0.01}"><span class="val"></span>` };
@@ -1440,18 +1665,18 @@ const buildRow = (p) => {
     if (!cb) return row;                 // 总开关那行只有文字
     cb.checked = Boolean(paramState[p.key]);
     cb.addEventListener('change', () => applyParam(p, cb.checked));
-  } else if (p.type === 'vec3') {
-    const inputs = [...row.querySelectorAll('input')];
-    inputs.forEach((inp, i) => {
-      inp.value = fmtNum(paramState[p.key][i]);
-      inp.addEventListener('change', () => applyParam(p, inputs.map((x) => Number(x.value))));
-    });
+  } else if (p.type === 'color') {
+    const inp = row.querySelector('input');
+    inp.value = String(paramState[p.key]);
+    inp.addEventListener('input', () => applyParam(p, inp.value));
   } else if (isSelect(p)) {
     const sel = row.querySelector('select');
     sel.value = String(paramState[p.key]);
     const val = row.querySelector('.val');
     if (val) val.textContent = '';
-    sel.addEventListener('change', () => applyParam(p, Number(sel.value)));
+    sel.addEventListener('change', () => applyParam(
+      p, p.type === 'enum' ? sel.value : Number(sel.value),
+    ));
   } else {
     const range = row.querySelector('input');
     const val = row.querySelector('.val');
@@ -1476,10 +1701,23 @@ const secOrder = [...caps.sections];
 const orphans = renderParams.filter((p) => !secOrder.some((s) => s.key === p.section));
 if (orphans.length) secOrder.push({ key: '__other', label: '其他' });
 
+/* 第一层是大桶（调色 / 环境&光影 / 后处理 / 分辨率与抗锯齿）。
+   桶标题只在换桶时画一次 —— 参数被拆成九节以后，没有这层就是九个平铺的标题。
+   （桶和节的名字由库保证不同：桶"调色"下面是节"影调"。）
+ */
+const bucketLabel = Object.fromEntries(caps.buckets.map((b) => [b.key, b.label]));
+let lastBucket = '';
 for (const sec of secOrder) {
   const own = renderParams.filter((p) => p.section === sec.key
     || (sec.key === '__other' && !p.section));
   if (!own.length) continue;
+  if (sec.bucket && sec.bucket !== lastBucket && bucketLabel[sec.bucket]) {
+    lastBucket = sec.bucket;
+    const bh = document.createElement('div');
+    bh.className = 'bucket';
+    bh.textContent = bucketLabel[sec.bucket];
+    panelBody.appendChild(bh);
+  }
   /* 只有总开关本身的一节（调色）没有子项可折：标题行就是全部，别给一个点了没反应的箭头 */
   const rows = own.filter((p) => !isBoolToggle(p));
   const flat = rows.length === 0;
@@ -1493,6 +1731,23 @@ for (const sec of secOrder) {
     + `<span class="seclab">${sec.label}</span>`;
   const body = document.createElement('div');
   body.className = 'secbody';
+
+  /* 本节重置：写回 describe 的 def（出厂值）。调色尤其需要 —— 五个系数拖乱了
+     很难一格格调回去，而那套中性值（1/1/0/0/0）就是"不调色" */
+  {
+    const rb = document.createElement('button');
+    rb.type = 'button';
+    rb.className = 'secreset';
+    rb.textContent = '重置';
+    rb.title = `「${sec.label}」全部回到出厂值`;
+    rb.addEventListener('click', (e) => {
+      e.stopPropagation();          // 别顺手把这一节折叠了
+      const patch = {};
+      for (const p of own) patch[p.key] = Array.isArray(p.def) ? [...p.def] : p.def;
+      applyBatch(patch);
+    });
+    hd.appendChild(rb);
+  }
 
   if (sec.toggle) {
     /* 总开关：自绘小方框（和参数行的勾选同一套观感），点它不折叠 */
@@ -1528,46 +1783,281 @@ for (const sec of secOrder) {
 syncToggles();
 refreshDeps();
 
-/* ── 自适应像素比（`quality.dprCap`）────────────────────────────────────
- *
- * 为什么需要：AO / 雾 / 辉光 / 调色都是**全屏 pass**，成本 ≈ 像素数。窗口拉到 2K、
- * 或者高分屏（dpr=2）下，光栅化面积是 1280 窗口的 4~9 倍 —— 实测同一机位
- * 从 1280² 的 6ms 涨到 3840² 的 23ms。**掉帧不是因为场景重，是因为填充率。**
- *
- * 库不替调用者降档（它只暴露 `dprCap`，见 quality.ts 的头注释），所以降不降在
- * 这一层按**实测 raf 间隔**决定。
- *
- * 判据用 **p50 / p75 而不是 p95**：截图、切标签页、GC 都会在 p95 上留下几十毫秒的
- * 尖峰，拿 p95 决策会被一次截图带偏（实测连拍 8 张就掉到 0.75，而帧率其实一直 60）。
- *   · p50 > 1.15×刷新间隔，连续两次 → 降 0.25（只改像素比，不重建、不重编译）
- *   · p75 贴着刷新间隔（还有余量），连续八次且过了冷静期 → 升 0.25
- * 刷新间隔用窗口里最快那 5% 的帧估（60Hz≈16.7，144Hz≈6.9），别硬编码。
- * 降档后回升有"冷静期"（5s 起步、逐次翻倍到 60s），避免在临界点来回跳。
- *
- * 手动拖过「像素比上限」滑杆、或者 `setView` 复原过画质，就停用自动（HUD 显示"手动"）——
- * 用户接管了就不该再被改回去。
+/* ── 色调映射：曲线说明（只读） ─────────────────────────────────────
+ * 六条内置曲线的系数写死在 three 的 shader 里，改不了 —— 但用户有权知道自己在选什么。
+ * 选 custom 时这一行会说明"出厂值 = ACES 的拟合系数"，并放开下面六个系数滑杆。
  */
-const dprParam = renderParams.find((p) => p.key === 'quality.dprCap');
-/* 上限不超过 2：再高只是把同一个像素画四遍，家装材质看不出差别 */
-const dprCeil = () => Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-/* 下限到 0.75：dpr=1 的 4K 窗口没有别的地板可退，再往上就只能关效果了。
-   0.75 的画面只是轻微发软，换来的填充率是 1.8 倍 */
-const DPR_MIN = 0.75;
-const DPR = {
-  auto: !LOW_Q,
-  /* 起手先压到 1.5：dpr=2 的屏幕少花一半填充率，画面上只是极轻微的发软 */
-  value: LOW_Q ? 1 : Math.min(dprCeil(), 1.5),
-  at: 0,
-  down: 0,
-  up: 0,
-  /* 降档后的"冷静期"：每次降档翻倍（5s → 10s → … → 60s），
-     防止在临界点上反复升降（画面忽清忽糊比稳定低一档更难受） */
-  hold: 0,
-  /* 在这台机器上"跑不动过"的档位：升档跳过它们，不再交学费 */
-  bad: new Set(),
+let refreshToneInfo = null;
+{
+  const row = paramRows.get('toneMapping');
+  if (row) {
+    const info = document.createElement('div');
+    info.className = 'toneinfo';
+    row.after(info);
+    refreshToneInfo = () => {
+      const c = caps.toneCurves?.[paramState.toneMapping];
+      if (!c) { info.textContent = ''; return; }
+      const nums = c.curve
+        ? `A=${c.curve.a} B=${c.curve.b} C=${c.curve.c}\nD=${c.curve.d} E=${c.curve.e} F=${c.curve.f}\n`
+        : '';
+      info.textContent = `${nums}${c.note}`;
+    };
+    refreshToneInfo();
+  }
+}
+
+/* ── 背景：一个多态参数，需要自己的控件 ────────────────────────────────
+ *
+ * `background` 是唯一一个"值可以是四种类型"的参数，滑杆画不出来，所以库把它
+ * 排除在自动面板之外（`describe()` 里 type 是 texture，note 里写着四种填法），
+ * 由调用者自己搭控件 —— 这里就是那个控件。
+ *
+ * 三种填法对应三种意图：
+ *   纯色          不关心外面是什么（摄影棚背景纸）
+ *   程序化天空    窗户是真的洞、要看到天的时候。**时间条会驱动它的三个参数**，
+ *                 拖时间就是看不同时刻的天
+ *   自定义贴图    有真实素材（全景图 → 3D 天空盒；普通图 → 铺满的平面）
+ */
+const bgState = {
+  kind: 'color',
+  color: '#000000',
+  sky: { zenith: '#4a7fc1', horizon: '#c9d9ea', band: 0.35 },
+  texture: null,
+  equirect: true,
+};
+let bgTexLoader = null;
+
+const bgKindEl = document.createElement('div');
+bgKindEl.className = 'row bgr';
+bgKindEl.innerHTML = `<span title="没有东西画的地方显示什么">背景</span>
+  <select id="bgKind">
+    <option value="color">纯色</option>
+    <option value="sky">程序化天空</option>
+    <option value="texture">自定义贴图</option>
+  </select><span class="val" id="bgVal"></span>`;
+
+const bgColorEl = document.createElement('div');
+bgColorEl.className = 'row bgp';
+bgColorEl.innerHTML = '<span>底色</span><input type="color" id="bgColorIn"><span class="val"></span>';
+
+const bgSkyEl = document.createElement('div');
+bgSkyEl.className = 'bgp bgsky';
+bgSkyEl.innerHTML = `
+  <div class="row"><span>天空预设</span><div class="bgbtns" id="bgPresets"></div></div>
+  <div class="row"><span>天顶</span><input type="color" id="bgZenith"></div>
+  <div class="row"><span>地平线</span><input type="color" id="bgHorizon"></div>
+  <div class="row"><span>渐变带</span><input type="range" id="bgBand" min="0" max="1" step="0.01">
+    <span class="val"></span></div>`;
+
+const bgTexEl = document.createElement('div');
+bgTexEl.className = 'row bgp';
+bgTexEl.innerHTML = `<span>贴图</span>
+  <button class="edbtn" id="bgUpload" type="button">选择图片</button>
+  <span class="edhint" id="bgTexName">未选</span>
+  <label class="bgequi" title="全景图（等距柱状）会贴在球上，转身能看到四周；普通图铺满屏幕">
+    <input type="checkbox" id="bgEqui" checked>全景</label>
+  <input id="bgFile" type="file" accept="image/*" hidden>`;
+
+/** 把当前控件状态拼成 background 的值（贴图类型返回 Texture 对象） */
+const bgValue = () => {
+  if (bgState.kind === 'texture') return bgState.texture;
+  if (bgState.kind === 'sky') return { ...bgState.sky };
+  return bgState.color;
 };
 
-/** 写像素比 + 把面板滑杆同步过去（程序赋值不触发 input 事件，所以不会被当成"手动"） */
+const applyBackground = () => {
+  const bg = bgValue();
+  if (bg === null) return;                 // 选了"贴图"但还没上传：什么都不改
+  renderer.setRender({ background: bg });
+  /* 贴图类型不导出（Texture 进不了 JSON），面板上得说清楚 */
+  document.getElementById('bgVal').textContent = bgState.kind === 'texture'
+    ? '（不导出）' : '';
+  syncBgUi();
+};
+
+/** 控件可见性 + 回显：由当前 kind 决定，外部改了（比如加载视角）也要调它 */
+function syncBgUi() {
+  bgKindEl.querySelector('select').value = bgState.kind;
+  bgColorEl.classList.toggle('hide', bgState.kind !== 'color');
+  bgSkyEl.classList.toggle('hide', bgState.kind !== 'sky');
+  bgTexEl.classList.toggle('hide', bgState.kind !== 'texture');
+  bgColorEl.querySelector('input').value = bgState.color;
+  bgSkyEl.querySelector('#bgZenith').value = bgState.sky.zenith;
+  bgSkyEl.querySelector('#bgHorizon').value = bgState.sky.horizon;
+  const band = bgSkyEl.querySelector('#bgBand');
+  band.value = String(bgState.sky.band);
+  band.nextElementSibling.textContent = Number(bgState.sky.band).toFixed(2);
+  /* 预设按钮高亮：和当前值完全一致才点亮 */
+  for (const b of bgSkyEl.querySelectorAll('#bgPresets button')) {
+    const p = caps.renderPresets[b.dataset.preset];
+    const s = p && p.background;
+    b.classList.toggle('on', Boolean(s) && s.zenith === bgState.sky.zenith
+      && s.horizon === bgState.sky.horizon && Math.abs((s.band ?? 0.35) - bgState.sky.band) < 1e-6);
+  }
+  /* 亮度/虚化只对图类背景有意义：纯色时置灰，别让人拖了没反应 */
+  const imageBg = bgState.kind === 'sky' || bgState.kind === 'texture';
+  for (const key of ['backgroundIntensity', 'backgroundBlurriness']) {
+    const row = paramRows.get(key);
+    if (!row) continue;
+    row.classList.toggle('dis', !imageBg);
+    for (const el of row.querySelectorAll('input, select')) el.disabled = !imageBg;
+  }
+}
+
+/**
+ * 时间条 → 程序化天空。只有当前背景是程序化天空时才跟着变：
+ * 选了纯色/贴图的人，不该因为拖时间被改掉背景。
+ *
+ * 天空参数由 mood.js 那条时间曲线算（同一套太阳高度角），所以拖时间条时
+ * 天顶/地平线/渐变带是连续变的，不是跳档。
+ */
+const applySkyFromMood = (s) => {
+  if (bgState.kind !== 'sky' || !s?.sky) return;
+  bgState.sky = { ...s.sky };
+  renderer.setRender({ background: { ...s.sky } });
+  syncBgUi();
+};
+
+/** 把库里的背景值反解回控件状态（加载视角、外部 setRender 之后都要走一遍） */
+function readBackground() {
+  const bg = renderer.imaging.background;
+  if (typeof bg === 'string') {
+    bgState.kind = 'color';
+    bgState.color = bg;
+  } else if (bg && bg.isTexture) {
+    bgState.kind = 'texture';
+    bgState.texture = bg;
+    document.getElementById('bgTexName').textContent = bg.name || '已选';
+  } else if (bg && typeof bg === 'object') {
+    bgState.kind = 'sky';
+    bgState.sky = {
+      zenith: bg.zenith, horizon: bg.horizon, band: bg.band ?? 0.35,
+      ...(bg.ground ? { ground: bg.ground } : {}),
+    };
+  }
+  syncBgUi();
+}
+
+/* 预设按钮：取自库的 describe().renderPresets（建议搭配表）。
+   点一下把"这一刻"的天空 + 建议的环境图 + 强度一起落 —— 这是用户主动点的，
+   不是库在背后联动（库本身各管各的）。 */
+for (const [key, p] of Object.entries(caps.renderPresets)) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'edbtn';
+  b.dataset.preset = key;
+  b.textContent = p.label;
+  b.title = `天空 ${p.background.zenith} → ${p.background.horizon} · 环境图 ${p.environment} · 强度 ${p.environmentIntensity}`;
+  b.addEventListener('click', () => {
+    bgState.kind = 'sky';
+    bgState.sky = {
+      zenith: p.background.zenith,
+      horizon: p.background.horizon,
+      band: p.background.band ?? 0.35,
+    };
+    renderer.setRender({
+      background: { ...bgState.sky },
+      environment: p.environment,
+      environmentIntensity: p.environmentIntensity,
+    });
+    /* 环境图变了，面板上的两个滑杆也要跟上 */
+    syncPanelFromRenderer();
+    syncBgUi();
+  });
+  bgSkyEl.querySelector('#bgPresets').append(b);
+}
+
+bgKindEl.querySelector('select').addEventListener('change', (e) => {
+  bgState.kind = e.target.value;
+  /* 切到"贴图"但还没上传时先不改，等用户选图 */
+  if (bgState.kind !== 'texture') applyBackground();
+  else syncBgUi();
+});
+bgColorEl.querySelector('input').addEventListener('input', (e) => {
+  bgState.color = e.target.value;
+  applyBackground();
+});
+bgSkyEl.querySelector('#bgZenith').addEventListener('input', (e) => {
+  bgState.sky.zenith = e.target.value;
+  applyBackground();
+});
+bgSkyEl.querySelector('#bgHorizon').addEventListener('input', (e) => {
+  bgState.sky.horizon = e.target.value;
+  applyBackground();
+});
+bgSkyEl.querySelector('#bgBand').addEventListener('input', (e) => {
+  bgState.sky.band = Number(e.target.value);
+  e.target.nextElementSibling.textContent = bgState.sky.band.toFixed(2);
+  applyBackground();
+});
+bgTexEl.querySelector('#bgEqui').addEventListener('change', (e) => {
+  bgState.equirect = e.target.checked;
+  if (bgState.kind === 'texture' && bgState.texture) {
+    bgState.texture.mapping = bgState.equirect
+      ? THREE.EquirectangularReflectionMapping : THREE.UVMapping;
+    bgState.texture.needsUpdate = true;
+    applyBackground();
+  }
+});
+bgTexEl.querySelector('#bgUpload').addEventListener('click', () => {
+  bgTexEl.querySelector('#bgFile').click();
+});
+bgTexEl.querySelector('#bgFile').addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  bgTexLoader ??= new THREE.TextureLoader();
+  const url = URL.createObjectURL(file);
+  bgTexLoader.load(url, (tex) => {
+    URL.revokeObjectURL(url);
+    tex.name = file.name;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    /* 全景图贴在球上（转身能看到四周）；普通图铺满屏幕 */
+    tex.mapping = bgState.equirect
+      ? THREE.EquirectangularReflectionMapping : THREE.UVMapping;
+    tex.needsUpdate = true;
+    bgState.texture = tex;
+    bgState.kind = 'texture';
+    bgTexEl.querySelector('#bgTexName').textContent = file.name;
+    applyBackground();
+  }, undefined, () => {
+    URL.revokeObjectURL(url);
+    bgTexEl.querySelector('#bgTexName').textContent = '读取失败';
+  });
+});
+
+/* 插在"成像"这一节里、背景亮度那行之前：四填法的选择 + 它的参数挨着放 */
+{
+  const sec = [...document.querySelectorAll('#panelBody .sec')]
+    .find((x) => x.querySelector('.seclab')?.textContent === '背景');
+  const body = sec?.querySelector('.secbody');
+  if (body) {
+    const intRow = [...body.querySelectorAll('.row')]
+      .find((r) => r.querySelector('span')?.textContent === '背景亮度');
+    /* 一次插一段：逐个 insertBefore 同一个参照节点会把顺序插反（后插的在前） */
+    const frag = document.createDocumentFragment();
+    frag.append(bgKindEl, bgColorEl, bgSkyEl, bgTexEl);
+    body.insertBefore(frag, intRow ?? null);
+  } else {
+    panelBody.append(bgKindEl, bgColorEl, bgSkyEl, bgTexEl);
+  }
+}
+readBackground();
+
+/* ── 像素比（`quality.dprCap`）────────────────────────────────────────────
+ *
+ * 语义就是"渲染分辨率 = CSS 尺寸 × 这个数"，**不再有自适应**：
+ * 拖到多少就是多少，拖到 2 就是超采样（比设备像素比还高），拖到 0.5 就是半分辨率。
+ * 之前那套按 raf 间隔自动升降档，结果是"用户拖完还会被改回去"，而且低分辨率下
+ * 纹样的缝会发虚——现在由人决定。库那边也是精确比例（见 quality.ts 的 dprCap）。
+ *
+ * 默认取设备像素比（不缩也不放大）。窗口尺寸变化不用管：three 自己会按新 CSS 尺寸
+ * 乘同一个比例重设缓冲。
+ */
+const dprParam = renderParams.find((p) => p.key === 'dprCap');
+const dprDefault = Math.min(2, Math.max(0.5, window.devicePixelRatio || 1));
+
+/** 写像素比 + 把面板滑杆同步过去（程序赋值不触发 input，所以不会被当成手动拖动） */
 const setDpr = (v) => {
   const value = Math.round(v * 100) / 100;
   if (dprParam) {
@@ -1578,91 +2068,9 @@ const setDpr = (v) => {
     if (inp) inp.value = String(value);
     if (val) val.textContent = fmtNum(value);
   }
-  renderer.setQuality({ dprCap: value });
+  renderer.setRender({ dprCap: value });
 };
-
-if (dprParam) {
-  /* 手动改 = 停用自动。拖到 0（不设限）也一样 —— 那是明确的选择 */
-  const inp = paramRows.get(dprParam.key)?.querySelector('input');
-  inp?.addEventListener('input', () => { DPR.auto = false; });
-  inp?.addEventListener('change', () => { DPR.auto = false; });
-}
-if (!LOW_Q) setDpr(DPR.value);
-
-/** 只统计"正常帧"的分位数：截图（readback 要几十毫秒）、GC、切标签页都会留下 100ms+ 的
- *  假帧，把它们算进 p50 会让自适应误判成"渲染跟不上"。真渲染慢是**整片**都慢。 */
-const ftPctClean = (q) => {
-  const a = [];
-  for (let i = 0; i < ftCount; i++) if (ftMs[i] > 0 && ftMs[i] < 100) a.push(ftMs[i]);
-  if (a.length < 40) return 0;
-  a.sort((x, y) => x - y);
-  return a[Math.min(a.length - 1, Math.round(q * (a.length - 1)))];
-};
-
-/** 每 600ms 看一次帧窗口；返回 true 表示刚改过档
- *
- * 判据用 **p50 / p75 而不是 p95**：截图、切标签页、GC 都会在 p95 上留下 50~100ms 的尖峰，
- * 拿 p95 决策会被一次截图带偏（实测连拍 8 张就掉到 0.75，而帧率其实一直是 60）。
- * p50 回答的是"多数帧有多快"，正是分辨率该跟的量。
- */
-const adaptDpr = (now) => {
-  if (!DPR.auto || ftCount < 60 || now - DPR.at < 600) return false;
-  /* 刷新间隔：窗口里最快那 5% 的帧，夹在 6.9（144Hz）~16.7（60Hz）之间 */
-  const vsync = Math.min(16.7, Math.max(6.9, ftPctClean(0.05)));
-  const p50 = ftPctClean(0.5);
-  const p75 = ftPctClean(0.75);
-  if (!vsync || !p50) return false;
-  /* "慢"有两种形态，都得抓：
-     · 整片慢：p50 本身超过 1.15 个刷新间隔；
-     · 混合帧（GPU 卡在 vsync 边缘）：raf 把 p50 钉在 16.7，但一半以上的帧
-       在跳票（16.7 / 33.3 各一半）—— 此时 p75 已经溢出，p50 却看不出来。
-       实测 dpr=1.25 的虚拟机就是这种形态：fps 40、p50 16.8、p95 34.9。 */
-  const slow = p50 > vsync * 1.15 || p75 > vsync * 1.5;
-  const fast = p75 > 0 && p75 <= vsync * 1.06;   // 四分之三的帧贴着 vsync = 还有余量
-  let up = false;
-  if (slow && DPR.value > DPR_MIN + 0.001) {
-    DPR.up = 0;
-    if (++DPR.down < 2) return false;
-  } else if (fast && DPR.value < dprCeil() - 0.001) {
-    /* 这台机器刚才在这一档跑不动过 → 升回去只会再降一次（忽清忽糊）。
-       手动接管后 bad 不再生效；用户想试更高的档位，自己拖滑杆。 */
-    const nextLevel = Math.round((DPR.value + 0.25) * 100) / 100;
-    if (DPR.bad.has(nextLevel)) { DPR.up = 0; return false; }
-    DPR.down = 0;
-    if (now - DPR.at < DPR.hold) return false;
-    if (++DPR.up < 8) return false;
-    up = true;
-  } else {
-    DPR.down = 0;
-    DPR.up = 0;
-    return false;
-  }
-  const next = up
-    ? Math.min(dprCeil(), DPR.value + 0.25)
-    : Math.max(DPR_MIN, DPR.value - 0.25);
-  DPR.down = 0;
-  DPR.up = 0;
-  DPR.at = now;
-  if (!up) {
-    /* 降过一次，下次尝试回升就多等一会儿：反复升降比一直低一档更难受 */
-    DPR.hold = DPR.hold ? Math.min(60000, DPR.hold * 2) : 5000;
-    /* 被降掉的这一档记为"在这台机器上跑不动"，不再升回去 */
-    DPR.bad.add(DPR.value);
-  }
-  DPR.value = Math.round(next * 100) / 100;
-  setDpr(DPR.value);
-  /* 换档后旧样本（按旧分辨率测的）没有参考价值 */
-  ftReset();
-  return true;
-};
-
-/* 窗口尺寸变了：帧窗口与迟滞计数一起清零，下一轮按新面积重测 */
-onCanvasResize = () => {
-  DPR.down = 0;
-  DPR.up = 0;
-  DPR.at = 0;
-  ftReset();
-};
+if (!LOW_Q) setDpr(dprDefault);
 
 /* ── 场景文件：导入本地 GLB / 把编辑保存回本地 ─────────────────────────
  *
@@ -1823,11 +2231,159 @@ function syncSpec() {
       delete p.animation;
     }
   }
+
+  /* ── 灯 ──────────────────────────────────────────────
+   * 亮度与时刻曲线归光源编辑器（state 里那一份）；其余可编辑项（颜色/位置/靶点/
+   * 锥角/距离/半影）从渲染器读回 —— 那是"画面上现在这盏灯"的唯一真相。
+   * **太阳/半球光不写**：它们的强度/颜色/方向是 mood 每时每刻算出来的，
+   * 写回场景文件等于把某一刻的天光冻住（下次打开就和时间对不上了）。 */
+  if (lampEditor) {
+    const live = new Map(renderer.describe().lights.map((l) => [l.slot, l]));
+    for (const l of lampEditor.info().slots) {
+      const st = spec.lights.slots[l.slot];
+      if (!st) continue;
+      if (st.intensity !== l.base) st.intensity = l.base;
+      if (JSON.stringify(st.mood ?? null) !== JSON.stringify(l.curve)) st.mood = l.curve;
+      const d = live.get(l.slot);
+      if (!d) continue;
+      if (d.value.color && st.color !== d.value.color) st.color = d.value.color;
+      /* 面光的位置与朝向写在 matrix 里，不要用 pos 覆盖（那会把它挪到原点附近） */
+      if (!st.matrix) {
+        if (d.value.pos) {
+          const p = toSceneArray(d.value.pos);
+          if (!sameVec(p, st.pos)) st.pos = p;
+        }
+        if (d.value.target) {
+          const t = toSceneArray(d.value.target);
+          if (!sameVec(t, st.target)) st.target = t;
+        }
+      }
+      for (const k of ['angle', 'distance', 'penumbra']) {
+        if (typeof d.value[k] !== 'number') continue;
+        const v = round4(d.value[k]);
+        if (st[k] !== v) st[k] = v;
+      }
+    }
+  }
+}
+
+/** 两个坐标数组是否（近似）相同：落盘幂等靠它别抖 */
+function sameVec(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  return a.every((v, i) => Math.abs(v - b[i]) < 1e-4);
+}
+
+/* ── 视角：单独一份文件、单独两个出口 ──────────────────────────────
+ *
+ * 为什么拆开：**同一个房间要出不同的图**。机位、后处理、此刻的天色都是"看的方式"，
+ * 场景文件是"房间本身"。混在一份文件里，改个机位就等于改了场景，git 里也看不清改了啥。
+ * 判断口径在库里（`describe().params[].persist`），这里只按它分文件。
+ */
+
+/** 读视角文件；没有就返回 null（第一次跑、或者只看场景文件的老仓库） */
+async function loadViewFile() {
+  try {
+    const r = await fetch('../scenes/showroom.view.json', { cache: 'no-store' });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+
+/** 落盘/导出的视角：只留能复现画面的东西，去掉"有没有未保存改动"这类现场状态 */
+function viewForDisk() {
+  const v = currentView();
+  return { cam: v.cam, render: v.render, mood: v.mood };
+}
+
+/**
+ * 场景文件里**不该有**观看设置。
+ *
+ * `env` 只保留 `preset`（它就是"这个房间的光"）。强度 / 曝光 / 正 / 背景都归视角文件 ——
+ * 两处都写就一定会有一天不一致，而那种不一致没人查得出来。
+ * 其余字段原样带下去。
+ */
+function sceneForDisk(sp) {
+  return { ...sp, env: { preset: sp.env?.preset ?? 'interior-day' } };
+}
+
+/** 一份完整的配置：场景 + 视角。复制与下载共用它，免得两个出口慢慢长歪 */
+function exportBundle() {
+  syncSpec();
+  return { version: 1, scene: sceneForDisk(spec), view: viewForDisk() };
+}
+
+async function saveView() {
+  syncSpec();
+  const json = `${JSON.stringify({ version: 1, ...viewForDisk() }, null, 2)}\n`;
+  if (editorApi) {
+    try {
+      const r = await fetch(`/__editor/scene?path=${encodeURIComponent('scenes/showroom.view.json')}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: json,
+      });
+      if (!r.ok) throw new Error(await r.text());
+      edStatus(`已写回 scenes/showroom.view.json · ${(json.length / 1024).toFixed(1)} KB`, 'ok');
+    } catch (e) {
+      edStatus(`写回失败：${e.message}`, 'err');
+    }
+    return;
+  }
+  downloadJson('showroom.view.json', { version: 1, ...viewForDisk() });
+  edStatus('已下载 showroom.view.json（无写接口，需手动替换 scenes/）', 'warn');
+}
+
+/* ── 复制 / 下载 ─────────────────────────────────────────────────────── */
+
+/** 复制文本。剪贴板 API 在非安全上下文或大文本上会失败，退回到 execCommand */
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+
+function downloadJson(name, data) {
+  const url = URL.createObjectURL(new Blob([`${JSON.stringify(data, null, 2)}\n`],
+    { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  /* 不 revoke 会每下载一次漏一份内存：反复导出的人会攒出几百 MB */
+  URL.revokeObjectURL(url);
+}
+
+let flashTimer = 0;
+function flashBtn(btn, text, ok) {
+  const back = btn.dataset.label ?? btn.textContent;
+  btn.dataset.label = back;
+  btn.textContent = text;
+  btn.classList.toggle('ok', ok);
+  btn.classList.toggle('err', !ok);
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => {
+    btn.textContent = back;
+    btn.classList.remove('ok', 'err');
+  }, 1400);
 }
 
 async function saveScene() {
   syncSpec();
-  const json = `${JSON.stringify(spec, null, 2)}\n`;
+  /* 观看设置不写进场景文件（见 sceneForDisk），它归"保存视角" */
+  const json = `${JSON.stringify(sceneForDisk(spec), null, 2)}\n`;
   if (editorApi) {
     try {
       const r = await fetch(`/__editor/scene?path=${encodeURIComponent('scenes/showroom.json')}`, {
@@ -1844,10 +2400,7 @@ async function saveScene() {
     return;
   }
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
-  a.download = 'showroom.json';
-  a.click();
-  URL.revokeObjectURL(a.href);
+  downloadJson('showroom.json', sceneForDisk(spec));
   specAtLoad = JSON.stringify(spec);   // 下载出来的就是当前内存里的场景
   edStatus('已下载 showroom.json（无写接口，需手动替换 scenes/）', 'warn');
 }
@@ -1919,18 +2472,49 @@ edSect.innerHTML = `
   </div>
   <div class="edrow">
     <button class="edbtn" id="edSave" type="button">保存场景</button>
+    <button class="edbtn" id="edSaveView" type="button" title="机位 / 渲染参数 / 时刻写到 scenes/showroom.view.json">保存视角</button>
     <span id="edStatus">${editorApi ? '开发服务器已接写接口' : '只读模式（无写接口）'}</span>
+  </div>
+  <div class="edrow">
+    <button class="edbtn" id="edCopyAll" type="button">复制配置</button>
+    <button class="edbtn" id="edDownload" type="button">下载配置</button>
+    <span class="edhint">场景 + 视角，一份 JSON；下载下来的文件名是 showroom.json</span>
+  </div>
+  <div class="edrow">
+    <button class="edbtn" id="edLights" type="button" title="在视口里画出每盏灯的位置、朝向和照亮范围（L）">显示光源</button>
+    <span class="edhint">灯藏在灯罩里也能看见；太阳/月亮/半球光没有位置，不画</span>
   </div>
   <input id="edFile" type="file" accept=".glb" multiple hidden>`;
 panelBody.prepend(edSect);
 
 document.getElementById('edImport').addEventListener('click', () => document.getElementById('edFile').click());
+
+/** "显示光源"：只切换 overlay 里那组线框的可见性，不动场景、不动灯 */
+const edLightsBtn = document.getElementById('edLights');
+const toggleLights = (on = !lightGizmos.visible) => {
+  lightGizmos.setVisible(on);
+  lightGizmos.update();          // 打开的那一帧就要有正确的屏幕尺寸
+  edLightsBtn.classList.toggle('on', lightGizmos.visible);
+  edLightsBtn.textContent = lightGizmos.visible ? '隐藏光源' : '显示光源';
+};
+edLightsBtn.addEventListener('click', () => toggleLights());
 document.getElementById('edFile').addEventListener('change', async (e) => {
   const files = [...e.target.files];
   e.target.value = '';
   for (const f of files) await importGlbFile(f);
 });
 document.getElementById('edSave').addEventListener('click', () => { saveScene(); });
+document.getElementById('edSaveView').addEventListener('click', () => { saveView(); });
+document.getElementById('edCopyAll').addEventListener('click', async () => {
+  const btn = document.getElementById('edCopyAll');
+  const ok = await copyText(`${JSON.stringify(exportBundle(), null, 2)}\n`);
+  flashBtn(btn, ok ? '已复制 ✓' : '复制失败', ok);
+});
+document.getElementById('edDownload').addEventListener('click', () => {
+  const btn = document.getElementById('edDownload');
+  downloadJson('showroom.json', exportBundle());
+  flashBtn(btn, '已下载 ✓', true);
+});
 /** 输入框/下拉里按 Del 或 Backspace 是编辑文本，不能顺手把物件删了 */
 const isTypingTarget = (el) => el instanceof HTMLElement && (
   el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
@@ -1938,6 +2522,10 @@ addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
     saveScene();
+  }
+  if (e.key.toLowerCase() === 'l' && !e.ctrlKey && !e.metaKey && !e.altKey && !isTypingTarget(e.target)) {
+    toggleLights();
+    return;
   }
   if ((e.key === 'Delete' || e.key === 'Backspace')
       && !e.ctrlKey && !e.metaKey && !e.altKey && !isTypingTarget(e.target)
@@ -3186,6 +3774,8 @@ const setSelected = (id) => {
   if (id === selectedId) return;
   selectedId = id;
   posEl = null;
+  /* 物件和灯共用右侧同一块位置：选了物件就收起灯卡 */
+  if (id != null) lampEditor?.select(null);
   if (id == null) {
     selRoot.visible = false;
     selDepthRoot.visible = false;
@@ -3445,6 +4035,39 @@ function updateSelectionUi() {
    点空白处取消选中，仍是转视角。 */
 const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
+
+/* ── 灯的选中与拖动 ─────────────────────────────────────
+ * 和物件共用同一套指针流程，但没有"模式"：按下时先问灯的图标（它画在最上层、
+ * 又小又精确），没打中再走物件那条路。所以一只鼠标既能摆家具也能拖灯。 */
+let lampDrag = null;   // { slot, plane, startPoint, startPos, startTarget }
+
+function selectLamp(slot) {
+  /* 不同时选中灯和物件：卡片只有一张，两个选中态会让"Del 删的是谁"变得含糊 */
+  setSelected(null);
+  lampEditor?.select(slot);
+}
+
+const planeHit = (e, plane) => {
+  setRay(e);
+  const p = new THREE.Vector3();
+  return raycaster.ray.intersectPlane(plane, p) ? p : null;
+};
+
+function startLampDrag(e, slot) {
+  const d = renderer.describe().lights.find((l) => l.slot === slot);
+  if (!d?.value.pos) return;
+  const pos = d.value.pos;
+  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -pos[1]);
+  const hit = planeHit(e, plane);
+  if (!hit) return;
+  lampDrag = {
+    slot, plane, startPoint: hit, startPos: [...pos],
+    startTarget: d.value.target ? [...d.value.target] : null,
+  };
+  controls.enabled = false;
+  canvas.setPointerCapture(e.pointerId);
+  e.stopPropagation();
+}
 let drag = null;
 let pointerMode = null;      // 'camera' | 'drag'
 let press = null;            // 按下后的"预备"状态：还没超过阈值，不知是拖还是点
@@ -3458,6 +4081,15 @@ const setRay = (e) => {
 
 canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
+  /* 灯优先：图标画在最上层、又小又精确，用户看到它在哪儿就会去点它。
+     没显示光源时 hitTest 恒为 null，物件的老路子一点不受影响（不互斥是这个意思）。 */
+  const lampSlot = lightGizmos.hitTest(e.clientX, e.clientY);
+  if (lampSlot != null) {
+    selectLamp(lampSlot);
+    /* 按下就选中并准备拖动这盏灯：不进物件那条"按下只做预备"的路 */
+    startLampDrag(e, lampSlot);
+    return;
+  }
   setRay(e);
   const hit = raycaster.intersectObjects(pickables, false)[0];
   if (!hit) {
@@ -3495,6 +4127,23 @@ canvas.addEventListener('pointerdown', (e) => {
 }, true);
 
 canvas.addEventListener('pointermove', (e) => {
+  if (lampDrag) {
+    const p = planeHit(e, lampDrag.plane);
+    if (p) {
+      const dx = p.x - lampDrag.startPoint.x;
+      const dz = p.z - lampDrag.startPoint.z;
+      const pos = [lampDrag.startPos[0] + dx, lampDrag.startPos[1], lampDrag.startPos[2] + dz];
+      /* 靶点跟着一起挪：拖一盏灯改变的是它照哪儿，不该顺手改变照射方向 */
+      const target = lampDrag.startTarget
+        ? [lampDrag.startTarget[0] + dx, lampDrag.startTarget[1], lampDrag.startTarget[2] + dz]
+        : null;
+      lampEditor?.dragTo(lampDrag.slot, pos, target);
+      /* 把图上那盏灯和卡片上的数字一起挪过去：拖的时候"画到哪就是哪" */
+      lightGizmos.moveTo(lampDrag.slot, pos);
+      lampEditor?.refreshPos(pos, target);
+    }
+    return;
+  }
   if (!press) {
     /* 悬停反馈：能拖的显示抓手，已选中的显示"可抓"，其余指针（壳体不可拖，只给 pointer） */
     setRay(e);
@@ -3532,6 +4181,16 @@ canvas.addEventListener('pointermove', (e) => {
 }, true);
 
 const endPointer = (e) => {
+  if (lampDrag) {
+    /* 拖灯结束：恢复相机、落盘、刷新卡片上的坐标数字 */
+    if (e?.pointerId != null && canvas.hasPointerCapture(e.pointerId)) {
+      canvas.releasePointerCapture(e.pointerId);
+    }
+    controls.enabled = true;
+    lampDrag = null;
+    lampEditor?.endDrag();
+    return;
+  }
   if (!press && !drag) return;
   if (drag) renderer.endInteractive();
   /* 没选中的物件：只有"松手时还没越过阈值"才算点击，这一刻才选中；
@@ -3606,7 +4265,6 @@ const loop = () => {
   const now = performance.now();
   ftPush(now - ftPrev);
   ftPrev = now;
-  adaptDpr(now);
   controls.update();
   const dt = clock.getDelta();
   tickDoor();
@@ -3619,6 +4277,8 @@ const loop = () => {
     root.matrix.copy(proxy.matrix);
     root.matrixWorldNeedsUpdate = true;
   }
+  updateDust(dt);
+  lightGizmos.update();
   renderer.render(dt);
   updateSelectionUi();
   if (++frames % 20 === 0 && !hudFrozen) {
@@ -3628,7 +4288,7 @@ const loop = () => {
     hudBase = `客厅 + 书房 · 物件 ${s.items} → mesh ${s.meshes}（实例组 ${s.groups}，${s.instances} 件）· 材质 ${s.materials} · draw ${s.drawCalls}`
       + ` · 动画 ${s.animations.active}/${s.animations.items}\n`
       + `缓冲 ${bw}×${bh} · 像素比 ${(bw / Math.max(1, canvas.clientWidth)).toFixed(2)}`
-      + `（${DPR.auto ? '自适应' : '手动'}）· 三角 ${s.triangles} · 重建 ${s.rebuilds} · 告警 ${warnings.length}\n`
+      + ` · 三角 ${s.triangles} · 重建 ${s.rebuilds} · 告警 ${warnings.length}\n`
       + `帧 p50 ${ftPct(0.5).toFixed(1)}ms · p95 ${ftPct(0.95).toFixed(1)}ms`
       + `（库内 ${s.frame.samples ? `${s.frame.p95.toFixed(2)}ms / ${s.frame.samples} 帧` : '统计已关'}）\n`
       + `fps ${ftInstant().toFixed(0)} · 均 ${ftAvg().toFixed(1)}`
@@ -3670,28 +4330,128 @@ onSceneReloaded = () => {
   mood?.apply();
 };
 
+/* ── 浮尘 ────────────────────────────────────────────────────────────
+ *
+ * 挂在 `renderer.actors` 上：它参与遮挡（被沙发/墙挡住）和 draw call 统计，
+ * 但不进 IR 的账 —— 正是"库表达不了、又要跟场景一起渲染"的那一类东西。
+ *
+ * 体积盒按这个房间的墙定死（x 4.06、层高 2.6、进深 2.06）。窗洞参数和雾用同一份
+ * （IR 的 atmosphere.fog.aperture，库已经把它换算到世界口径），这样尘和光柱同源，
+ * 不会出现"光柱在左边、浮尘亮在右边"。
+ */
+const dust = createDust({
+  box: { min: [-4.02, 0.02, -2.02], max: [4.02, 2.58, 2.02] },
+  window: {
+    normal: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0],
+    at: -1.98, rect: [-3.42, 0.88, -0.98, 2.22], soft: 0.3,
+  },
+  params: { gain: 0.16, size: 1, speed: 1 },
+});
+renderer.actors.add(dust.points);
+const dustState = { on: true, gain: 0.16, size: 1, speed: 1 };
+dust.points.visible = dustState.on;
+
+/* ── 浮尘：自定义控件（不在 describe 里，它是场景道具不是渲染参数） ──
+ *
+ * 放"雾与光轴"那一节里：它和光柱是同一件事（被窗光照亮的空气）。
+ * 三个滑杆都是 uniform，拖动零成本。
+ */
+{
+  const sec = [...document.querySelectorAll('#panelBody .sec')]
+    .find((x) => x.querySelector('.seclab')?.textContent === '雾与光轴');
+  const body = sec?.querySelector('.secbody');
+  if (body) {
+    const wrap = document.createElement('div');
+    wrap.className = 'bgp';
+    wrap.innerHTML = `
+      <div class="row chk"><label><input type="checkbox" id="dustOn" checked><span>浮尘</span></label></div>
+      <div class="row"><span>浮尘亮度</span><input type="range" id="dustGain" min="0" max="1" step="0.01"><span class="val"></span></div>
+      <div class="row"><span>浮尘粒径</span><input type="range" id="dustSize" min="0.3" max="3" step="0.1"><span class="val"></span></div>
+      <div class="row"><span>浮尘速度</span><input type="range" id="dustSpeed" min="0" max="3" step="0.1"><span class="val"></span></div>`;
+    body.appendChild(wrap);
+
+    const onEl = wrap.querySelector('#dustOn');
+    const gainEl = wrap.querySelector('#dustGain');
+    const sizeEl = wrap.querySelector('#dustSize');
+    const speedEl = wrap.querySelector('#dustSpeed');
+    const sync = () => {
+      onEl.checked = dustState.on;
+      gainEl.value = String(dustState.gain);
+      sizeEl.value = String(dustState.size);
+      speedEl.value = String(dustState.speed);
+      gainEl.nextElementSibling.textContent = dustState.gain.toFixed(2);
+      sizeEl.nextElementSibling.textContent = dustState.size.toFixed(1);
+      speedEl.nextElementSibling.textContent = dustState.speed.toFixed(1);
+      for (const el of [gainEl, sizeEl, speedEl]) el.disabled = !dustState.on;
+      wrap.classList.toggle('off', !dustState.on);
+    };
+    onEl.addEventListener('change', () => {
+      dustState.on = onEl.checked;
+      dust.points.visible = dustState.on;
+      sync();
+    });
+    gainEl.addEventListener('input', () => {
+      dustState.gain = Number(gainEl.value);
+      dust.setParams({ gain: dustState.gain });
+      sync();
+    });
+    sizeEl.addEventListener('input', () => {
+      dustState.size = Number(sizeEl.value);
+      dust.setParams({ size: dustState.size });
+      sync();
+    });
+    speedEl.addEventListener('input', () => {
+      dustState.speed = Number(speedEl.value);
+      dust.setParams({ speed: dustState.speed });
+      sync();
+    });
+    sync();
+  }
+}
+
+
+/** 把相机/视口/景深/太阳全推给浮尘。太阳方向从时间曲线拿，和主光同一个数 */
+function updateDust(dt) {
+  if (!dustState.on) return;
+  dust.update(dt, camera);
+  const s = mood?.snapshot;
+  if (s) {
+    const el = (s.dir[1] * Math.PI) / 180;
+    const az = (s.dir[0] * Math.PI) / 180;
+    dust.setSun(new THREE.Vector3(
+      Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az),
+    ), Math.min(1, s.intensity / 2.6));
+    dust.setAmb(s.env);
+  }
+  const r = renderer.getRenderState().params;
+  dust.setDof({
+    on: r.dofOn,
+    focus: Math.max(0.5, camera.position.distanceTo(controls.target)),
+    aperture: r.dofAperture,
+    maxCoC: r.dofMaxCoC,
+  });
+  dust.setViewport(canvas.height, camera.fov);
+}
+
 /* ── 复制相机视角 ────────────────────────────────────────────────────
    "我看到什么"要能原样复现：机位、视口、后期/画质参数、选中态、门的开合、
    正在播的动画，一起塞进一段 JSON。贴给协作方后 `__dbg.setView(json)` 就能
    还原同一张图 —— 只报一个"我在沙发前"，两边看到的构图基本对不上。 */
-const VIEW_BTN_TEXT = '复制相机视角';
 const r3 = (v) => Math.round(v * 1000) / 1000;
 
-/** 管线 / 画质参数的**当前值**：describe() 里的 def 就是活值 */
-function renderParamsNow() {
-  const pipeline = {};
-  const quality = {};
-  for (const p of renderer.describe().params) {
-    /* 对焦距离跟机位绑定（controls change 时重算），不参与复制 */
-    if (p.key === 'pipeline.dofFocus') continue;
-    if (p.key.startsWith('pipeline.')) pipeline[p.key.slice(9)] = p.def;
-    else if (p.key.startsWith('quality.')) quality[p.key.slice(8)] = p.def;
-  }
-  return { pipeline, quality };
+/**
+ * 渲染参数的**当前值**（扁平一份，键就是 `setRender` 的键）。
+ *
+ * 以前这里按 `pipeline.` / `quality.` 前缀拆成两份，再交回两个 setter —— 于是
+ * 环境与成像那一整块从来没被导出过（发出去别人收到的视角天色是错的）。
+ * 现在库自己给快照：`getRenderState()` 每次现算、不缓存，加参数也不用改这里。
+ */
+function renderNow() {
+  return renderer.getRenderState();
 }
 
+/** 观看设置：机位 + 渲染参数 + 时刻。**不含场景内容**，发给同事能复现同一张图 */
 function currentView() {
-  const { pipeline, quality } = renderParamsNow();
   return {
     page: 'showroom',
     size: [canvas.clientWidth, canvas.clientHeight],
@@ -3703,8 +4463,7 @@ function currentView() {
       near: camera.near,
       far: camera.far,
     },
-    pipeline,
-    quality,
+    render: renderNow(),
     /* 环境时间是画面的一部分：同一个机位、不同时刻，出来是两张完全不同的图 */
     mood: { hour: r3(mood?.hour ?? 0) },
     scene: {
@@ -3733,14 +4492,14 @@ function applyView(v) {
   if (v.cam.far) camera.far = v.cam.far;
   camera.updateProjectionMatrix();
   controls.update();
-  if (v.pipeline) renderer.setPipeline(v.pipeline);
-  /* 复原画质时里面可能带着当时的像素比 —— 那是"手工设定"，从此不再自动改 */
-  if (v.quality?.dprCap !== undefined) DPR.auto = false;
-  if (v.quality) renderer.setQuality(v.quality);
+  if (v.render) renderer.setRenderState(v.render);
+  /* 旧视角（`pipeline` / `quality` 两份）照旧认：老 JSON 贴过来还得能用 */
+  if (v.pipeline) renderer.setRender(v.pipeline);
+  if (v.quality) renderer.setRender(v.quality);
   /* 时刻要在机位之后、选中之前落：它只写灯与环境，和相机无关，但先摆好画面再截图 */
   if (v.mood && typeof v.mood.hour === 'number') mood?.setHour(v.mood.hour);
-  /* 对焦距离与页面里的 controls 监听保持一致 */
-  renderer.setPipeline({ dofFocus: Math.max(0.5, camera.position.distanceTo(controls.target)) });
+  /* 对焦距离是派生值（不进快照），恢复后按相机距离重算 */
+  renderer.setRender({ dofFocus: Math.max(0.5, camera.position.distanceTo(controls.target)) });
   if (v.scene) {
     if (typeof v.scene.door === 'number') {
       /* 门的角度由 clip 驱动：先停掉两条，再把 hinge 直接摆到目标角度 */
@@ -3752,36 +4511,36 @@ function applyView(v) {
     setSelected(v.scene.selected ?? null);
     updateSelectionUi();
   }
+  /* 面板回显：外部改了渲染参数以后，滑杆不能还停在旧值上 */
+  syncPanelFromRenderer();
   return true;
 }
 
-let copyViewTimer = 0;
+/**
+ * 快照里的值回填到面板。**只回填面板显示的那批**（派生参数与 background 不在面板上），
+ * 没有滑杆的参数由导出的 JSON 负责带走，面板不管。
+ */
+function syncPanelFromRenderer() {
+  const r = renderer.getRenderState().params;
+  for (const p of renderParams) {
+    if (!(p.key in r)) continue;
+    const v = r[p.key];
+    paramState[p.key] = Array.isArray(v) ? [...v] : v;
+    syncRowValue(p);
+  }
+  syncToggles();
+  refreshDeps();
+  /* 背景是自定义控件，不在 renderParams 里，得单独回显 */
+  readBackground();
+  /* 背景种类变了，亮度/虚化两行的可用性也跟着变 */
+  syncBgUi();
+}
+
 document.getElementById('copyView')?.addEventListener('click', async () => {
   const btn = document.getElementById('copyView');
   const v = currentView();
-  const text = `${viewLine(v)}\n${JSON.stringify(v)}`;
-  let ok = false;
-  try {
-    await navigator.clipboard.writeText(text);
-    ok = true;
-  } catch {
-    /* 非安全上下文 / 没有权限：退回 execCommand */
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
-    document.body.appendChild(ta);
-    ta.select();
-    try { ok = document.execCommand('copy'); } catch { ok = false; }
-    ta.remove();
-  }
-  btn.textContent = ok ? '已复制 ✓' : '复制失败';
-  btn.classList.toggle('ok', ok);
-  btn.classList.toggle('err', !ok);
-  clearTimeout(copyViewTimer);
-  copyViewTimer = setTimeout(() => {
-    btn.textContent = VIEW_BTN_TEXT;
-    btn.classList.remove('ok', 'err');
-  }, 1400);
+  const ok = await copyText(`${viewLine(v)}\n${JSON.stringify(v)}`);
+  flashBtn(btn, ok ? '已复制 ✓' : '复制失败', ok);
 });
 
 /* ── 环境时间（set the mood）────────────────────────────────────────────
@@ -3797,30 +4556,50 @@ document.getElementById('copyView')?.addEventListener('click', async () => {
   const slots = spec.lights.slots;
   const sun = slots.findIndex((s) => s.type === 'sun');
   const hemi = slots.findIndex((s) => s.type === 'hemi');
-  /* 常驻冷色补光槽：场景里第一个"色温偏冷 + 照射距离远"的 point 就是它
-     （sense legacy 的 fill：#c2d2ff / distance 20 / decay 2）。它白天不关，
-     负责抬阴影区；其余 point 是天黑才亮的暖色室内灯。 */
-  const fill = slots.findIndex((s, i) => i !== sun && s.type === 'point'
-    && (s.distance ?? 0) >= 10);
+  /* 灯的可编辑槽：除去太阳与半球光，其余（点/锥/面）都归光源编辑器。
+     它们各自的"时刻曲线 × 设置亮度"由 lampEditor.applyAt 落值，mood 不碰。 */
+  const lampSlots = slots.flatMap((s, slot) => (
+    slot === sun || slot === hemi || !s ? [] : [slot]
+  ));
   if (sun >= 0) {
     mood = createMood({
       renderer,
-      slots: {
-        sun,
-        hemi,
-        fill,
-        lamps: slots.flatMap((s, slot) => (
-          slot === sun || slot === fill || s.type === 'hemi' ? [] : [{ slot, base: s.intensity ?? 0 }]
-        )),
-      },
-      /* 窗光板是"假天空"：夜里要跟着变深蓝，否则太阳落山了窗还白得晃眼 */
-      glow: { id: 'window-glow', slot: 0 },
+      slots: { sun, hemi },
       hour: 16.2,
+      /* 选了程序化天空时，拖时间条就连天空一起变（背景是纯色/贴图时不动） */
+      onApply: applySkyFromMood,
+      /* 时刻变了：每盏灯按自己的曲线落一次（只写 uniform，拖时间条一帧一次也不贵），
+         曲线画布上那条"当前时刻"竖线也跟着走 —— 调曲线时看到的就是这一刻的结果 */
+      onLamps: () => {
+        lampEditor?.applyAt();
+        lampEditor?.redraw();
+      },
     });
+    lampEditor = createLampEditor({
+      renderer,
+      spec,
+      slots: lampSlots,
+      describeSlot: (slot) => renderer.describe().lights.find((l) => l.slot === slot) ?? null,
+      getHour: () => mood?.hour ?? 16.2,
+      isReady: () => lampsReady,
+    });
+    lampEditor.applyAt();
   }
 }
 
 await reloadScene().catch(showFatal);
+/* 视角在场景之后落：setScene 会把环境重置成 IR 里的值，机位与参数得在它之后才算数 */
+if (savedView) applyView(savedView);
+else if (spec.env) {
+  /* 老仓库没有视角文件：把混在场景里的那几个字段当初始视角（有则用，没有就不动） */
+  const legacy = {};
+  if (typeof spec.env.background === 'string' || typeof spec.env.background === 'object') {
+    legacy.background = spec.env.background;
+  }
+  if (typeof spec.env.intensity === 'number') legacy.environmentIntensity = spec.env.intensity;
+  if (Object.keys(legacy).length) renderer.setRender(legacy);
+  syncPanelFromRenderer();
+}
 requestAnimationFrame(loop);
 
 window.__dbg = {
@@ -3834,6 +4613,10 @@ window.__dbg = {
   get assets() { return assets; },
   get spec() { return spec; },
   saveScene: () => saveScene(),
+  saveView: () => saveView(),
+  /* 导出配置：场景 + 视角一份 JSON（复制/下载按钮共用它），检查脚本按它断言往返一致 */
+  exportBundle: () => exportBundle(),
+  view: () => currentView(),
   syncSpec: () => syncSpec(),
   /* 环境时间：hour() 读当前时刻，set() 摆到某个时刻，snapshot() 是这一刻的全部输出
      （主光方向/颜色/强度、环境强度、曝光、窗光、室内灯系数），检查脚本与出图都用它 */
@@ -3899,13 +4682,22 @@ window.__dbg = {
   /* 隔断门：当前角度 / 门板中心（场景坐标）。开合本身走动画通道，见 animPlay */
   door: () => ({ angle: door.angle }),
   /* 复制相机视角：view() 是按钮复制的那个对象，setView() 用它把画面摆回去 */
-  view: () => currentView(),
   setView: (v) => applyView(v),
   slotFrame: () => ({
     visible: slotRoot.visible,
     slot: activeSlot,
     key: slotKey,
   }),
+  /* 光源实体：验收要能问"画了哪几盏、每种几条线、开没开" */
+  lightsGizmos: () => lightGizmos.info(),
+  toggleLights: (on) => toggleLights(on),
+  /* 光源编辑器：选中一盏灯、锁定 mood、读回每盏灯的"设置亮度 × 曲线" */
+  lamp: {
+    select: (slot) => selectLamp(slot),
+    selected: () => lampEditor?.selected ?? null,
+    info: () => lampEditor?.info() ?? null,
+    curveAt: (h) => lampEditor?.curveAt(h) ?? null,
+  },
   card: () => ({
     visible: !cardEl.classList.contains('hide'),
     text: cardEl.textContent.replace(/\s+/g, ' ').trim(),
@@ -3917,7 +4709,9 @@ window.__dbg = {
   }),
   frameSeg: () => renderer.stats.segments,
   setStats: (opts) => renderer.setStats(opts),
-  setPipeline: (patch) => renderer.setPipeline(patch),
+  setRender: (patch) => renderer.setRender(patch),
+  getRenderState: () => renderer.getRenderState(),
+  setRenderState: (st) => renderer.setRenderState(st),
   describe: () => renderer.describe(),
   overlay: () => ({
     children: renderer.overlay.children.length,
@@ -3926,10 +4720,8 @@ window.__dbg = {
     meshes: renderer.stats.meshes,
     rebuilds: renderer.stats.rebuilds,
   }),
-  describe: () => renderer.describe(),
   quality: () => renderer.quality,
-  /* 走这里 = 手工设定（检查脚本要钉死像素比，不能让自适应在中途改分辨率） */
-  setQuality: (p) => { DPR.auto = false; return renderer.setQuality(p); },
+  imaging: () => renderer.imaging,
   frameTimes: () => {
     const n = ftCount;
     const arr = Array.from(ftMs.subarray(0, n)).sort((a, b) => a - b);
@@ -3941,8 +4733,7 @@ window.__dbg = {
     budget: ftBudget(),
     drops: ftDrops(),
     samples: ftCount,
-    dpr: DPR.value,
-    auto: DPR.auto,
+    dpr: renderer.quality.dprCap,
     buffer: renderer.stats.buffer,
   }),
   resetFrameTimes: () => ftReset(),

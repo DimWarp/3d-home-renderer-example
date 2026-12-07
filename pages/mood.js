@@ -8,7 +8,7 @@
  *
  * 三件事必须同时动，否则会出现"太阳落山了，屋里还是白天"的假夜景：
  *   1. 主光（太阳白天 / 月亮夜里）→ `renderer.setLights({ slot: sun })`
- *   2. 环境底子（IBL 强度、曝光、半球光）→ `renderer.setEnv` + `setLights({ slot: hemi })`
+ *   2. 环境底子（IBL 强度、曝光、半球光）→ `renderer.setRender` + `setLights({ slot: hemi })`
  *   3. 窗光（假装是天空的那块自发光板）与室内灯 → `patch({ materialParams })` / `setLights`
  *
  * 曲线为什么按**太阳高度角**算，而不是按小时查表：
@@ -66,9 +66,15 @@ const MOON_LOW = C('#6b7fb8');    // 刚升起：偏蓝紫
 const MOON_HIGH = C('#a6c0f0');   // 中天：冷白
 const HEMI_NIGHT = C('#39456b');
 const HEMI_DAY = C('#a9bdd8');
-const SKY_NIGHT = C('#0a1120');   // 窗光板（夜里是深蓝，不是黑：还留一点天光）
-const SKY_DAY = C('#e9f3ff');
-const SKY_WARM = C('#ff8f42');    // 日出日落时窗光偏橙
+/* 程序化天空的三个端点。和库 describe().renderPresets 里那四组取值点同源，
+   但这里按太阳高度角连续插值 —— 拖时间条时天空是**渐变**的，不是跳档。 */
+const ZEN_NIGHT = C('#050a18');   // 天顶
+const ZEN_DAY = C('#4a7fc1');
+/* 黄昏的天顶：往**紫蓝**走，不是往橙色走 —— 蓝 + 橙 = 灰紫，那是脏色。
+   真实的日落天顶本来就是蓝紫压深，橙色只在地平线那一带。 */
+const ZEN_DUSK = C('#2f3d72');
+const HOR_NIGHT = C('#0d1730');   // 地平线
+const HOR_DAY = C('#c9d9ea');
 
 const PHASES = [
   [4.6, '深夜'], [6.2, '黎明'], [9, '清晨'], [11, '上午'],
@@ -115,9 +121,13 @@ export function moodAt(hour) {
   /* 金色时段：太阳贴着地平线的那个窄带，窗光与主光都偏橙 */
   const warmK = smooth(-4, 8, sun.alt) * (1 - smooth(22, 40, sun.alt));
 
-  const glow = new THREE.Color()
-    .copy(SKY_NIGHT).lerp(SKY_DAY, dayK).lerp(SKY_WARM, warmK * 0.92);
   const hemi = new THREE.Color().copy(HEMI_NIGHT).lerp(HEMI_DAY, dayK);
+  /* 天顶吃多少黄昏色：**按太阳高度单独算**。用 warmK 的话，高度 22° 以下都一样，
+     早上十点和大中午前一刻的天顶会是同一个色 —— 那是"时间没走"的假象。 */
+  const duskK = smooth(-14, -2, sun.alt) * (1 - smooth(0, 22, sun.alt));
+  /* 天空：天顶往蓝紫压（不是往橙走），地平线吃太阳的橙色 */
+  const zenith = new THREE.Color().copy(ZEN_NIGHT).lerp(ZEN_DAY, dayK).lerp(ZEN_DUSK, duskK);
+  const horizon = new THREE.Color().copy(HOR_NIGHT).lerp(HOR_DAY, dayK).lerp(SUN_LOW, warmK * 0.85);
 
   return {
     hour: h,
@@ -132,18 +142,19 @@ export function moodAt(hour) {
        只有窗洞那一片被直射，其余全靠天光撑。给少了阴影区就黑成死灰、和照亮区
        拉出硬对比 —— 这跟阴影边缘柔不柔是两件事。 */
     env: round(0.1 + 0.92 * dayK, 3),
-    exposure: round(1 + 0.07 * (1 - dayK), 3),
+    /* 乘 0.93：以前这一份曝光之外，调色 pass 里还硬乘了 0.93。
+       两处合成一处之后（见库 docs/render-params.md），那 0.93 只能落在调用者这边，
+       否则整条时间曲线会比原来亮 7%。 */
+    exposure: round((1 + 0.07 * (1 - dayK)) * 0.93, 3),
     hemi: { color: hemi, intensity: round(0.1 + 1.55 * dayK, 3) },
-    /* 常驻冷色补光（sense 的 fill PointLight）：专门垫阴影区，白天也在。
-       夜里降到 0.45 而不归零 —— 月光下仍需要一点冷色底，否则阴影是纯黑。 */
-    fill: round(0.45 + 0.95 * dayK, 3),
-    /* 窗光板：正午要亮到过曝（那是天空），日出日落必须压下去 ——
-       否则辉光会把橙色直接烧成白色，看起来还是大中午。 */
-    glow: {
-      color: glow,
-      intensity: round(0.05 + 1.0 * dayK * (1 - 0.45 * warmK) + 0.15 * warmK, 3),
+    /* 程序化天空的三个参数。band 夜里宽（天光散）、正午窄（晴空一条线） */
+    sky: {
+      zenith: hex(zenith),
+      horizon: hex(horizon),
+      band: round(0.55 - 0.3 * dayK, 2),
     },
-    lamp: round(1 - smooth(4, 15, sun.alt), 3),
+    /* 灯不在这里算：每盏灯有**自己的**时刻曲线（pages/lampedit.js），
+       画面亮度 = 灯的设置亮度 × 曲线在此时的倍率。mood 只负责天光/环境/曝光。 */
     sunAlt: round(sun.alt, 2),
     moonAlt: round(moon.alt, 2),
   };
@@ -159,11 +170,12 @@ const round = (v, n) => {
 /**
  * @param {object} opts
  * @param {import('3d-home-renderer').HomeRenderer} opts.renderer
- * @param {{sun:number, hemi:number, fill?:number, lamps:{slot:number, base:number}[]}} opts.slots
- * @param {{id:string, slot?:number}} [opts.glow] 假装是天空的那块自发光板
+ * @param {{sun:number, hemi:number}} opts.slots 天光那两个槽（灯不归 mood）
  * @param {number} [opts.hour] 初始时刻
+ * @param {(s:object)=>void} [opts.onApply] 每次落完值回调一次（快照 s 里有 sky）
+ * @param {(hour:number)=>void} [opts.onLamps] 时刻变了：调用者去落每盏灯自己的曲线
  */
-export function createMood({ renderer, slots, glow, hour = 16.2 }) {
+export function createMood({ renderer, slots, hour = 16.2, onApply, onLamps }) {
   const el = document.createElement('div');
   el.id = 'mood';
   el.innerHTML = `
@@ -207,31 +219,17 @@ export function createMood({ renderer, slots, glow, hour = 16.2 }) {
     if (slots.hemi >= 0) {
       slotPatches.push({ slot: slots.hemi, color: hex(s.hemi.color), intensity: s.hemi.intensity });
     }
-    /* 常驻补光：从 lamps 里单拎出来一个槽，白天不关 —— 它补的是阴影区的亮度，
-       和"天黑自动亮的室内灯"是两件事。槽位由调用者指定，颜色走场景文件里的值。 */
-    if (slots.fill >= 0) {
-      slotPatches.push({ slot: slots.fill, intensity: s.fill });
-    }
-    for (const l of slots.lamps) {
-      slotPatches.push({ slot: l.slot, intensity: round(l.base * s.lamp, 3) });
-    }
     const w = [
       ...renderer.setLights({ slots: slotPatches }),
-      ...renderer.setEnv({ intensity: s.env, exposure: s.exposure }),
+      ...renderer.setRender({ environmentIntensity: s.env, exposure: s.exposure }),
     ];
-    if (glow) {
-      w.push(...(renderer.patch([{
-        op: 'materialParams',
-        id: glow.id,
-        slot: glow.slot ?? 0,
-        params: {
-          /* 底色也要跟着走：夜里只压自发光的话，那块板仍会被室内灯照成灰白 */
-          color: hex(s.glow.color),
-          emissive: { color: hex(s.glow.color), intensity: s.glow.intensity },
-        },
-      }]) ?? []));
-    }
     if (w.length) warnings.push(...w);
+    /* 灯由调用者按"各自的曲线 × 设置亮度"去落（光源编辑器那头）。
+       mood 只给时刻，不碰灯的数值 —— 它不该知道哪盏灯是台灯。 */
+    onLamps?.(h);
+    /* 天空归调用者决定要不要跟着变（页面开了程序化天空才同步）。
+       mood.js 自己不知道背景是什么，所以只把算好的值交出去。 */
+    onApply?.(s);
     return s;
   };
 
@@ -253,7 +251,7 @@ export function createMood({ renderer, slots, glow, hour = 16.2 }) {
     current = Math.min(24, Math.max(0, Number(h) || 0));
     rangeEl.value = String(Math.round(current * 60));
     paint(current);
-    /* 一次 setLights + 一次 setEnv + 一次 materialParams，全是写 uniform、没有重建，
+    /* 一次 setLights + 一次 setRender，全是写 uniform、没有重建，
        所以同步应用即可：拖动一帧一次，代价远低于一次 draw call。 */
     apply(current);
   };

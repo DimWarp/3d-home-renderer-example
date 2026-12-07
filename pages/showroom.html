@@ -39,6 +39,29 @@
   #panelBody .row.chk label{display:flex;align-items:center;gap:6px;cursor:pointer}
   /* 三联数字（辉光强度/半径/阈值）：标签独占一行，三个框吃满宽度 ——
      并排时标签一长（"强度 / 半径 / 阈值"）就会把数字挤成 "0.2€" */
+  /* 背景那一组：多态参数的自定义控件，不跟 grid 三列走 */
+  #panelBody .row.bgr{grid-template-columns:78px 1fr 52px}
+  #panelBody .row.bgr select{width:100%;min-width:0;box-sizing:border-box;background:#111722;
+    border:1px solid #33405a;border-radius:4px;color:#dbe3f0;font-size:10.5px;padding:2px 3px}
+  #panelBody .bgp{padding-left:8px;border-left:2px solid #1c2534;margin-left:2px}
+  #panelBody .bgp input[type=color]{width:100%;height:18px;padding:0;border:1px solid #33405a;
+    border-radius:3px;background:#111722}
+  #panelBody .bgsky .row{grid-template-columns:78px 1fr 40px}
+  #panelBody .bgbtns{display:flex;flex-wrap:wrap;gap:3px}
+  #panelBody .bgbtns .edbtn{padding:2px 6px;font-size:10px}
+  #panelBody .bgbtns .edbtn.on{color:#cfe3ff;border-color:#4d7fc0;background:#1b2a40}
+  /* 每一节标题右边的"重置"：小、灰、不抢眼，点它不折叠（stopPropagation） */
+  /* 色调映射的只读说明：小一号、灰一点，不抢滑杆的注意力 */
+  #panelBody .toneinfo{margin:-2px 0 6px 6px;padding-left:8px;border-left:2px solid #1c2534;
+    font-size:9.5px;line-height:1.5;color:#6f7d92;white-space:pre-wrap;
+    font-variant-numeric:tabular-nums}
+  #panelBody .secreset{margin-left:auto;padding:1px 6px;font:10px/1.5 inherit;cursor:pointer;
+    background:#151d29;color:#7d8ba0;border:1px solid #29334a;border-radius:3px}
+  #panelBody .secreset:hover{color:#cfe3ff;border-color:#465a7a}
+  #panelBody .sectog{margin-left:6px}
+  #panelBody .bgequi{display:flex;align-items:center;gap:3px;font-size:10px;color:#8fa1b8;
+    white-space:nowrap;cursor:pointer}
+  #panelBody .bgp .edhint{max-width:90px}
   #panelBody .row.vec{grid-template-columns:1fr;gap:3px}
   #panelBody .row.vec > span{color:#8fa0b8}
   #panelBody .vec3{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
@@ -77,6 +100,8 @@
   #panelBody .sectog input:checked::after{content:'';position:absolute;left:2px;top:-1px;
     width:4px;height:8px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
   /* 场景文件块：导入 GLB / 保存回本地 */
+  #panelBody .bucket{margin:8px 0 3px;padding-bottom:2px;font-size:10px;letter-spacing:.8px;
+    color:#6f7d92;border-bottom:1px solid #232c3b}
   #panelBody .ed{margin:2px 0 6px}
   #panelBody .edgrp{margin:2px 0 4px;font-size:10px;color:#6f7d92;letter-spacing:.6px}
   #panelBody .edrow{display:flex;align-items:center;gap:6px;margin:5px 0}
@@ -90,6 +115,10 @@
   #edStatus[data-kind=ok]{color:#79b98a}
   #edStatus[data-kind=warn]{color:#c9a44e}
   #edStatus[data-kind=err]{color:#d97b7b}
+  #panelBody .edbtn.ok{color:#7fd18b;border-color:#3d6b46}
+  #panelBody .edbtn.err{color:#e08a86;border-color:#6b3d3d}
+  #panelBody .edhint{flex:1;min-width:0;font-size:9.5px;color:#5f6d80;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   /* HUD 里的性能分段开关：#hud 不接指针，只有这一行放开 */
   #hud .ptg{pointer-events:auto;display:block;margin-top:3px;font-size:11px}
   #hud .ptg label{margin-right:10px;color:#8fa1b8;cursor:pointer}
@@ -106,6 +135,43 @@
   #copyView.err{color:#e08a86;border-color:#6b3d3d}
 
   /* ── 右侧：物件信息 + 材质槽 ── */
+  /* ── 光源编辑器：右侧卡片（和物件卡同一块位置，二者不会同时出现） ── */
+  #lampCard{position:fixed;right:16px;top:16px;width:300px;z-index:7;
+    max-height:calc(100vh - 100px);overflow:auto;
+    background:rgba(13,17,24,.88);border:1px solid rgba(255,214,120,.3);border-radius:10px;
+    padding:12px 14px;font-size:12px;color:#dbe3f0;
+    box-shadow:0 10px 28px rgba(0,0,0,.45);backdrop-filter:blur(8px)}
+  #lampCard .lhd{display:flex;align-items:baseline;gap:8px;margin-bottom:8px}
+  #lampCard .lnm{font-weight:600;font-size:13px;color:#ffe6a8}
+  #lampCard .lid{color:#8b98ad;font-size:11px}
+  #lampCard .lhd .abtn{margin-left:auto}
+  #lampCard .lrow{display:flex;align-items:center;gap:8px;padding:3px 0}
+  #lampCard .llab{width:34px;color:#93a1b6;flex:none}
+  #lampCard .lrow input[type=range]{flex:1;min-width:0}
+  #lampCard .lrow input[type=number]{width:62px;background:rgba(255,255,255,.06);
+    border:1px solid rgba(120,150,200,.28);border-radius:4px;color:#e8ecf4;font:inherit;
+    padding:2px 4px;cursor:ew-resize}
+  #lampCard .lrow input[type=number].dragging{background:rgba(255,214,120,.16);
+    border-color:rgba(255,214,120,.6);cursor:grabbing}
+  #lampCard .lrow input[type=number]:focus{cursor:text}
+  #lampCard .lrow input[type=color]{width:44px;height:22px;padding:0;border:0;background:none}
+  #lampCard .lvec{display:flex;gap:4px;flex:1}
+  #lampCard .lvec input{width:100%}
+  #lampCard .lnow{margin-left:auto;color:#ffd678;font-size:11px;white-space:nowrap}
+  #lampCard .lval{width:52px;text-align:right;color:#a9b6c8;font-size:11px}
+  #lampCard .lsec{display:flex;align-items:baseline;gap:8px;margin:10px 0 4px;
+    padding-top:8px;border-top:1px solid rgba(120,150,200,.16);color:#cbd6e6}
+  #lampCard .lsec b{margin-left:auto;font-weight:400;color:#8b98ad;font-size:11px}
+  #lampCard .lcurveBox{display:flex;justify-content:center}
+  #lampCard .lcurve{width:264px;height:112px;border-radius:6px;cursor:crosshair;
+    background:rgba(255,255,255,.02)}
+  #lampCard .lhint{color:#7d8ba0;font-size:11px;line-height:1.5;margin:4px 0 2px}
+  #lampCard .lhint2{color:#8b98ad;font-size:11px}
+  #lampCard .uni{display:flex;align-items:center;gap:6px}
+  #lampCard .uni b{font-weight:400;color:#cbd6e6;white-space:nowrap}
+  #lampCard .llock{padding:4px 0 0}
+  #lampCard .lvec input{width:52px}
+
   #card{position:fixed;right:16px;top:16px;width:288px;z-index:7;
     /* 底部留出 60px 给右下角的「复制相机视角」，卡片再长也不压住它
        （content-box：max-height 不含 12px×2 的上下 padding，一起减掉） */
@@ -243,10 +309,14 @@
       #cfe0f2 34%,#b9d3ea 50%,#e8f2fb 62%,#ffd9a4 70%,#ff9a5a 73.5%,#5c4570 76.6%,
       #1a2444 80%,#0a1122 100%);
     box-shadow:inset 0 0 0 1px rgba(255,255,255,.07)}
-  #mood .mknob{position:absolute;top:1px;width:20px;height:20px;margin-left:-10px;border-radius:50%;
+  /* 拖动中的控件**不要给位移加 transition**：每个 input 事件都会重启一次过渡，
+     圆点永远落后指针 2~3 帧（看起来发涩/发飘），而且 left 是布局属性、过渡期间
+     每帧都要重新布局。用 transform 居中也是为了只走合成，不触发重排。 */
+  #mood .mknob{position:absolute;top:1px;width:20px;height:20px;border-radius:50%;
+    transform:translateX(-50%);
     box-sizing:border-box;background:#0b1017;border:1px solid currentColor;
     display:grid;place-items:center;color:#ffcf9b;
-    box-shadow:0 0 0 2px rgba(10,12,17,.75),0 0 12px currentColor;transition:left .05s linear}
+    box-shadow:0 0 0 2px rgba(10,12,17,.75),0 0 12px currentColor}
   #mood .mknob i{font-style:normal;font-size:10px;line-height:1;color:currentColor;
     text-shadow:0 0 6px currentColor}
   /* 原生 range 只负责拖动，视觉全在上面两层；thumb 透明但要占位，热区才好点 */

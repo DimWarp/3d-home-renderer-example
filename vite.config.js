@@ -68,9 +68,12 @@ function copyRuntimeAssets() {
       /* 场景 JSON：只搬**有页面在用**的。
          showroom.js fetch 的是 scenes/showroom.json；room.json 只属于对照页，
          对照页不进产物时它也不该进（1.28 MB，几何全内联）。
+         视角是与场景并列的另一份（showroom.view.json）：机位 / 渲染参数 / 时刻，
+         页面启动时 fetch 它，所以也必须进产物。
          scenes 里其余文件（如 showroom-views.json）是截图工具的机位表，
          没有页面 fetch 它，纯属死重量。 */
-      const scenesForPage = ['showroom.json'].concat(WITH_INTERIOR ? ['room.json'] : []);
+      const scenesForPage = ['showroom.json', 'showroom.view.json']
+        .concat(WITH_INTERIOR ? ['room.json'] : []);
       const noScenes = [];
       for (const f of scenesForPage) {
         const src = path.join(scenesDir, f);

@@ -21,6 +21,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "material:check": "node tools/material-check.mjs",
+    "glb:check": "node tools/glb-file-material-check.mjs",
+    "lights:check": "node tools/lights-check.mjs",
+    "lamp:check": "node tools/lamp-check.mjs",
     "overlay:check": "node tools/overlay-check.mjs",
     "detail:check": "node tools/detail-check.mjs",
     "panel:check": "node tools/panel-check.mjs",
@@ -37,7 +40,8 @@
     "animation:check": "node tools/animation-check.mjs",
     "view:check": "node tools/view-check.mjs",
     "shell:check": "node tools/shell-check.mjs",
-    "mood:check": "node tools/mood-check.mjs"
+    "mood:check": "node tools/mood-check.mjs",
+    "state:check": "node tools/state-roundtrip-check.mjs"
   },
   "devDependencies": {
     "pngjs": "^7.0.0",

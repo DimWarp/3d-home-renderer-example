@@ -52,7 +52,7 @@
 | `setLights` 灯槽 + 亮灭 | interior | 关灯按钮；数值：program 数不变 |
 | `setCamera` | 全部 | 鼠标交互 |
 | 玻璃（程序化） | showroom（茶几台面 `glass-table`） | 能透看地毯、边缘有反光；数值：玻璃件不进实例组、`castShadow=false`、`stats.meshes` 比同几何木头件多一个 |
-| `setQuality` 参数集 | showroom（`?q=low`） | 切档；数值：raf p95 贴住 vsync（默认 16.9ms / 低档 16.9ms，max < 18ms 即无掉帧）、draw call 61 → 35（低档多数帧不跑 shadow pass，所以看 min）；`stats.frame` 只量库内那一段 |
+| 渲染参数集（`setRender`） | showroom（`?q=low`） | 切档；数值：raf p95 贴住 vsync（默认 16.9ms / 低档 16.9ms，max < 18ms 即无掉帧）、draw call 61 → 35（低档多数帧不跑 shadow pass，所以看 min）；`stats.frame` 只量库内那一段 |
 | `overlay` + 自绘描边 | showroom | 点选出蓝色角标、点槽位出黄色角标；数值：draw call 各 +1，meshes 不变 |
 | ~~`setSelection` / `setHover`~~ | — | **库不提供**（已拍板不做，长期有效）：描边/高亮全在示例侧自绘 |
 | `begin/endInteractive` | interior | 拖动期冻结；松手补算 |

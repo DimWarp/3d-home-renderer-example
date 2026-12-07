@@ -93,7 +93,7 @@ try {
 
 /* 钉死像素比：页面自己的自适应（quality.dprCap）会在连续截图时降档，
    截出来的基线就不是"全分辨率"了。legacy 页面没有这个接口，跳过。 */
-await page.evaluate(() => { window.__dbg?.setQuality?.({ dprCap: 1 }); });
+await page.evaluate(() => { window.__dbg?.setRender?.({ dprCap: 1 }); });
 
 if (args['record-cam']) {
   const dest = path.resolve(ROOT, String(args.cam ?? '.cache/picked-camera.json'));
@@ -133,7 +133,7 @@ for (const job of jobs) {
     // 每个机位先复位到"全开"，再按 off 列表关掉；否则上一个机位的开关会漏到下一个
     const ALL = ['ao', 'bloom', 'grade', 'dof', 'fog', 'dust', 'detail', 'env'];
     const set = (id, on) => {
-      /* 新页面用 __dbg.setToggle（库的 setPipeline），legacy 用 DOM 按钮。
+      /* 新页面用 __dbg.setRender（库的 setRender），legacy 用 DOM 按钮。
          两条路必须等价：基线里 `off` 写了什么，画面就得真的关掉什么。 */
       if (d.setToggle && d.setToggle(id, on)) return;
       const b = document.getElementById(id);
