@@ -25,7 +25,9 @@ const browser = await puppeteer.launch({
 });
 
 const readRow = (page, id) => page.evaluate((rowId) => ({
-  vals: [...document.querySelectorAll(`#${rowId} input`)].map((i) => Number(i.value)),
+  /* 只认数字框：`#posRow` 里还有三个"锁"复选框，`Number('on')` 会变成 NaN，
+     把整行的读数污染成 [NaN,NaN,NaN]（断言就报"实际 null"） */
+  vals: [...document.querySelectorAll(`#${rowId} input[data-axis]`)].map((i) => Number(i.value)),
   resetDisabled: document.querySelector(`#${rowId === 'posRow' ? 'posReset' : rowId === 'rotRow' ? 'rotReset' : 'scaleReset'}`)?.disabled,
 }), id);
 

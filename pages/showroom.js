@@ -1066,6 +1066,189 @@ function tickDoor() {
   door.angle = deg;
 }
 
+/* ── 绑定光源：物件内部的光源（调用者层的概念，库不知道）────────────
+ *
+ * `spec.items[].light` 是嵌在物件里的光源：它没有绝对位置，只有一个**相对物件自己**的
+ * 位置与朝向。装配时展平成库要的扁平 `lights.slots`，运行时物件一动就重算一次发回去。
+ *
+ * 为什么嵌套在物件里（而不是给灯加 `attach: itemId` 反向引用）：
+ *   · 「台灯没有灯罩发光」在家装里是荒唐的，删掉灯具模型，光就该一起消失；
+ *   · 一处真相：相对偏移写在父物件上，不会出现「灯存绝对位置、obj 存位置」两份。
+ *
+ * 为什么装配时还是扁平的（而不是 three 父子节点）：
+ *   进了实例组的物件**不是独立 Mesh**，只是 InstancedMesh 里的一条实例，
+ *   没有节点可挂灯。世界位姿只能自己算：`item.matrix × 相对偏移`。
+ */
+
+/** 灯型的中文名。光源编辑器自己有一份（它在另一个模块），这里给物件卡片用 */
+const LIGHT_TYPE_NAMES = { point: '点光', spot: '聚光', area: '面光', sun: '太阳', hemi: '半球光' };
+
+/** 绑定灯在扁平槽位表里的 id：`lamp:<物件 id>`。稳定 —— 物件 id 变了光也就该重绑 */
+const boundLampId = (itemId) => `lamp:${itemId}`;
+
+/** 物件条目上那条光源（没有就是 null） */
+const boundLightOf = (item) => (item && item.light && typeof item.light === 'object' ? item.light : null);
+
+/**
+ * 绑定灯的**相对偏移 → 世界位姿**。
+ *
+ * 输入是物件自己的世界矩阵（场景坐标，Z-up）和光源的相对量：
+ *   · `pos`：相对物件自身坐标系（米）。用户填 [0,0,0.3] 就是"物件自己上方 30cm"，
+ *   · `rot`：相对朝向（弧度）。spot = [rx,ry]，area = [rx,ry,rz]。
+ *
+ * 返回库口径的绝对值 —— `setLights` 与 IR 认的就是这一套，不需要第二套转换。
+ * 注意**不乘 `ASSET_Y_TO_Z`**：相对量是用户对着画面填的，画面已经是 Z-up；
+ * 资产换轴只影响几何本身，不该把用户填的偏移再转一次。
+ */
+function boundLightWorld(itemMatrix, light) {
+  const m = new THREE.Matrix4().fromArray(itemMatrix);
+  const pos = new THREE.Vector3(...(light.pos ?? [0, 0, 0])).applyMatrix4(m);
+  /* 朝向：相对旋转与物件自身旋转复合。物件转了，灯的朝向跟着转 —— 这是"绑定"的核心语义 */
+  /* 三项**补齐**再交给 Euler：聚光的 rot 只有 [rx, ry] 两项，直接展开的话
+     第三个实参是字符串 `'YXZ'`（被当成 z 角度），quaternion 立刻变成 NaN ——
+     表现就是"改了相对位置，整组光源线框消失"。 */
+  const rel = [0, 1, 2].map((i) => light.rot?.[i] ?? 0);
+  const lq = new THREE.Quaternion().setFromEuler(new THREE.Euler(rel[0], rel[1], rel[2], 'YXZ'));
+  const wq = new THREE.Quaternion().setFromRotationMatrix(m).multiply(lq);
+  /* 库的角口径：spot/area 都是欧拉 YXZ 的三轴弧度（spot 只用前两轴） */
+  const e = new THREE.Euler().setFromQuaternion(wq, 'YXZ');
+  return {
+    pos: [pos.x, pos.y, pos.z],
+    rot: [e.x, e.y, e.z],
+  };
+}
+
+/**
+ * 把场景文件展平成库要的扁平槽位表，并给每个槽位一个稳定 id。
+ *
+ * 顺序**定死**：先所有自由灯（`spec.lights.slots`，原下标不动），
+ * 再按 `spec.items` 的顺序追加每件的绑定灯。这样：
+ *   · 老场景（没有绑定灯）的槽位下标与以前完全一致，零迁移；
+ *   · 展平结果只由"场景文件里的顺序"决定，不用对象 key 遍历，可复现。
+ *
+ * 顺带把绑定灯的世界位姿算好写进槽位 —— 库只认绝对值。
+ */
+function flattenLights() {
+  const slots = (spec.lights?.slots ?? []).map((s) => (s ? { ...s } : null));
+  for (const it of spec.items) {
+    const b = boundLightOf(it);
+    if (!b) continue;
+    const w = boundLightWorld(matrixOf(it), b);
+    const { pos: _relPos, rot: _relRot, ...rest } = b;
+    slots.push({
+      ...rest,
+      id: boundLampId(it.id),
+      pos: w.pos,
+      ...(rest.type === 'spot' ? { rot: [w.rot[0], w.rot[1]] }
+        : rest.type === 'area' ? { rot: w.rot } : {}),
+    });
+  }
+  return slots;
+}
+
+/**
+ * 扁平槽位表 → **场景文件里那个活对象**。
+ *
+ * 全页只有这一份映射：`lampedit` 读它、`syncSpec` 写它、gizmo 与增删查它。
+ * 如果每个地方自己算一遍「第几个是绑定灯」，四处口径迟早对不上。
+ *
+ * 返回项：
+ *   · `slot`  扁平下标（库的槽位号）
+ *   · `id`    稳定 id（绑定灯是 `lamp:<物件 id>`，自由灯用它自己写的 id 或 null）
+ *   · `spec`  场景文件里的对象，**可直接改**（自由灯是 `lights.slots[i]`，
+ *             绑定灯是 `items[j].light`）
+ *   · `owner` 宿主物件条目；自由灯是 null
+ */
+function flatLightRefs() {
+  const out = [];
+  (spec.lights?.slots ?? []).forEach((s, i) => {
+    if (!s) return;
+    out.push({ slot: i, id: s.id ?? null, spec: s, owner: null });
+  });
+  const base = (spec.lights?.slots ?? []).length;
+  let n = base;
+  for (const it of spec.items) {
+    if (!boundLightOf(it)) continue;
+    out.push({ slot: n, id: boundLampId(it.id), spec: it.light, owner: it });
+    n++;
+  }
+  return out;
+}
+
+/** 扁平下标 → 那一项（找不到 null）。增删灯、换型、编辑器回填都走它 */
+const flatLightAt = (slot) => flatLightRefs().find((r) => r.slot === slot) ?? null;
+
+/** 按物件 id 找它的绑定灯那一项 */
+const boundLightRef = (itemId) => flatLightRefs().find((r) => r.owner?.id === itemId) ?? null;
+
+/* ── 绑定灯跟随：物件一动，光跟着动 ────────────────────────────────
+ *
+ * 为什么用"每帧比对矩阵"而不是在拖动的 pointermove 里挂钩子：
+ * 物件会动的路径有六条 —— 视口拖动、面板输入、输入框内拖动、重置、动画 clip、
+ * 门的开合。每条都插一次必然漏掉一两条（漏掉的表现是"拖完光还停在原地"）。
+ * 矩阵比对只有一处，且 diff 为空时不发补丁，静止场景零开销。
+ */
+/** 上一帧每个绑定物件算过的世界矩阵（JSON 字符串）。key = 物件 id */
+const boundMatSeen = new Map();
+
+/**
+ * 这物件要发的补丁：把它的绑定灯推到当前位置。`w` 是算出来的世界位姿。
+ *
+ * 两个寻址键都给：**id 是主张**（`lamp:<物件 id>`），slot 只是顺带 ——
+ * 场景里插一件物件，slot 会整体漂，id 不会。
+ */
+function boundLightPatch(itemId, slot, type, w) {
+  const patch = { id: boundLampId(itemId), slot, pos: w.pos };
+  if (type === 'spot') patch.rot = [w.rot[0], w.rot[1]];
+  else if (type === 'area') patch.rot = w.rot;
+  return patch;
+}
+
+/**
+ * 同步所有绑定灯。返回发了几个补丁（0 = 这一帧什么都没动）。
+ *
+ * 逐灯用 id 寻址：场景里插一件物件会让下标漂移，id 才是"这盏灯"。
+ */
+function syncBoundLights() {
+  if (!lampsReady) return 0;
+  const patches = [];
+  for (const it of spec.items) {
+    const b = boundLightOf(it);
+    if (!b) continue;
+    const proxy = proxies.get(it.id);
+    if (!proxy) continue;
+    /* 代理矩阵就是世界矩阵（含拖动、面板输入、重置的结果） */
+    const key = proxy.matrix.toArray().join(',');
+    if (boundMatSeen.get(it.id) === key) continue;
+    boundMatSeen.set(it.id, key);
+    const slot = flatLightRefs().find((r) => r.owner?.id === it.id)?.slot;
+    if (slot == null) continue;
+    patches.push(boundLightPatch(it.id, slot, b.type, boundLightWorld(proxy.matrix.toArray(), b)));
+  }
+  if (!patches.length) return 0;
+  const w = renderer.setLights({ slots: patches });
+  if (w.length) warnings.push(...w);
+  /* 辅助线也得跟着走，否则框还停在旧位置 */
+  for (const p of patches) lightGizmos.updateSlot(p.slot, p);
+  return patches.length;
+}
+
+/**
+ * 装配完成后重建基线：把当前矩阵记成"已同步"。
+ *
+ * 直接 clear 会在下一帧把所有绑定灯重推一遍（`setScene` 刚按同一套矩阵算好，
+ * 白推一次还会顺手把 shadowDirty 置位）。所以这里**播种**而不是清空：
+ * 让第一帧的 diff 就是空的。
+ */
+function resetBoundBaseline() {
+  boundMatSeen.clear();
+  for (const it of spec.items) {
+    if (!boundLightOf(it)) continue;
+    const proxy = proxies.get(it.id);
+    if (proxy) boundMatSeen.set(it.id, proxy.matrix.toArray().join(','));
+  }
+}
+
 /**
  * 光源实体要画的槽位（**库坐标**）。
  *
@@ -1160,18 +1343,19 @@ function syncWallGeometry() {
  * 同一块蜜色橡木当然不像同一种料。关掉"跟随时间"就回到场景文件，和参考场景一致。
  */
 function restoreSceneLights() {
-  const slots = (spec.lights?.slots ?? []).map((s, slot) => ({
+  /* 走展平后的表：绑定灯的位置是算出来的，不是场景文件里那个相对值 */
+  const slots = flattenLights().flatMap((s, slot) => (s ? [{
     slot,
     intensity: s.intensity ?? 0,
     ...(s.color ? { color: s.color } : {}),
     ...(s.dir ? { dir: s.dir } : {}),
-    /* 场景文件已经是库口径（米 / Y-up），不需要再转一次 */
+    /* 展平结果已经是库口径（米 / Z-up），不需要再转一次 */
     ...(s.pos ? { pos: s.pos } : {}),
     ...(s.target ? { target: s.target } : {}),
     ...(typeof s.angle === 'number' ? { angle: s.angle } : {}),
     ...(typeof s.distance === 'number' ? { distance: s.distance } : {}),
     ...(typeof s.penumbra === 'number' ? { penumbra: s.penumbra } : {}),
-  }));
+  }] : []));
   const w = renderer.setLights({ slots });
   if (w.length) warnings.push(...w);
   renderer.setRender({
@@ -1379,8 +1563,10 @@ async function buildFromSpec() {
           : p.animation,
       };
     }),
-    /* 灯位 / 靶点 / 阴影中心 / 雾盒都在场景坐标里，库的世界也是 Z-up —— 原样交给库 */
-    lights: spec.lights,
+    /* 灯位 / 靶点 / 阴影中心 / 雾盒都在场景坐标里，库的世界也是 Z-up —— 原样交给库。
+       绑定灯在这里被展平进来（`items[].light` → 绝对 `pos`/`rot`），
+       库只看见一条扁平槽位表，不知道"灯属于哪件家具"。 */
+    lights: { ...spec.lights, slots: flattenLights() },
     env: spec.env,
     atmosphere: spec.atmosphere,
   };
@@ -1420,6 +1606,8 @@ async function buildFromSpec() {
   /* setScene 把灯重置成 IR 里的初值，曲线那一步得重来一遍。
      亮度与曲线来自场景文件，所以先 reinit 再从当前时刻落值。 */
   lampsReady = true;
+  /* 新场景的矩阵全部要重新记一遍，否则 follow 的第一帧不会推（基线还是上一个场景的） */
+  resetBoundBaseline();
   lampEditor?.reinit(editableLampSlots());
   /* 跟随时间关着的时候，装配完要回到场景文件的布光（含灯曲线不参与） */
   if (mood && mood.enabled === false) restoreSceneLights();
@@ -2534,30 +2722,39 @@ function syncSpec() {
   if (lampEditor) {
     const live = new Map(renderer.describe().lights.map((l) => [l.slot, l]));
     for (const l of lampEditor.info().slots) {
-      const st = spec.lights.slots[l.slot];
+      const ref = flatLightAt(l.slot);
+      const st = ref?.spec;
       if (!st) continue;
       if (st.intensity !== l.base) st.intensity = l.base;
       if (JSON.stringify(st.mood ?? null) !== JSON.stringify(l.curve)) st.mood = l.curve;
       const d = live.get(l.slot);
       if (!d) continue;
       if (d.value.color && st.color !== d.value.color) st.color = d.value.color;
-      if (d.value.pos) {
-        const p = d.value.pos.map(round4);
-        if (!sameVec(p, st.pos)) st.pos = p;
-      }
-      if (d.value.rot) {
-        /* 聚光只写 XY 两轴，面光写三轴；target 不再是用户数据 */
-        const r = d.value.rot.map(round4);
-        if (!sameVec(r, st.rot)) st.rot = r;
+      /* 位置与朝向：**绑定灯一律不写**。它存的是相对量，而 describe 给的是
+         物件矩阵乘出来的绝对值 —— 写回去等于把"相对"洗成"绝对"，物件一动就露馅。 */
+      if (!ref.owner) {
+        if (d.value.pos) {
+          const p = d.value.pos.map(round4);
+          if (!sameVec(p, st.pos)) st.pos = p;
+        }
+        if (d.value.rot) {
+          /* 聚光只写 XY 两轴，面光写三轴；target 不再是用户数据 */
+          const r = d.value.rot.map(round4);
+          if (!sameVec(r, st.rot)) st.rot = r;
+          delete st.target;
+        }
+      } else {
         delete st.target;
+        /* 老字段顺手清掉：绑定灯没有绝对 matrix，留着会让下次装配当成老场景 */
+        delete st.matrix;
       }
       if (d.value.size) {
         const sz = d.value.size.map(round4);
         if (!sameVec(sz, st.size)) st.size = sz;
       }
       /* 面光的 matrix 是老场景的写法：保留一份与当前 pos/rot 同步的矩阵，
-         既兼容旧读取，也让导出的场景文件自洽。 */
-      if (st.type === 'area' && d.value.pos && d.value.rot) {
+         既兼容旧读取，也让导出的场景文件自洽。绑定灯不写（它没有绝对位姿）。 */
+      if (!ref.owner && st.type === 'area' && d.value.pos && d.value.rot) {
         const p = d.value.pos.map(round4);
         const r = d.value.rot.map(round4);
         const q = new THREE.Quaternion().setFromEuler(
@@ -3731,8 +3928,19 @@ const rotEdit = new Map();
 const scaleBaseOf = (item) => scaleBase.get(item.id) ?? [1, 1, 1];
 const posBaseOf = (item) => posBase.get(item.id) ?? [0, 0, 0];
 const rotBaseOf = (item) => rotBase.get(item.id) ?? [0, 0, 0];
-/** 逐轴位置锁：场景文件里的 `lockPos`，缺省三轴都开放 */
-const posLocksOf = (item) => [0, 1, 2].map((i) => item?.lockPos?.[i] === true);
+/** 场景文件里那条（`spec.items[]`）。锁、材质覆盖这些"场景配置"都存它，不存 IR。 */
+const specItemOf = (id) => spec.items.find((p) => p.id === id) ?? null;
+/**
+ * 逐轴位置锁：读的是**场景条目**的 `lockPos`，缺省三轴都开放。
+ *
+ * 传进来的通常是 IR 条目（`itemsById`），而 `buildFromSpec` 不会把 `lockPos`
+ * 带进 IR —— 它只是编辑器约束，不是渲染数据。因此这里按 id 回查 spec：
+ * 写进 IR 的锁会在下次 `reloadScene()` 整份重建时消失，保存也写不到文件里。
+ */
+const posLocksOf = (item) => {
+  const sp = item ? specItemOf(item.id) : null;
+  return [0, 1, 2].map((i) => sp?.lockPos?.[i] === true);
+};
 
 const eulerDeg = (q) => {
   const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
@@ -3859,7 +4067,13 @@ function bindVecInputs(item, proxy, { rowId, resetId, kind, base, perPx, digits,
     box.addEventListener('change', () => {
       const next = locksOf();
       next[i] = box.checked;
-      item.lockPos = next;
+      /* 落在场景条目上：IR 只是装配产物，锁进那里既存不下来、也活不过一次重载 */
+      const sp = specItemOf(item.id);
+      if (sp) {
+        /* 三轴都开放就别留字段：场景文件里的 `lockPos` 只表示"这里被锁过" */
+        if (next.some(Boolean)) sp.lockPos = next;
+        else delete sp.lockPos;
+      }
       /* 锁住的轴要立刻挡住输入；同时把当前值写回去，避免刚才打进去的数留在框里 */
       show(read());
     });
@@ -4297,6 +4511,171 @@ function applyMultiMaterial(base) {
   renderCard();
 }
 
+/**
+ * 物件卡片上的「光源」区块。
+ *
+ * 只放**绑定关系**与相对位姿：灯型（这件东西是不是灯具）、相对平移、相对旋转。
+ * 亮度/颜色/锥角/投影都在光源卡片里 —— 一套参数只有一个家。
+ */
+function wireBindBox(irItem, proxy, asset) {
+  const box = cardEl.querySelector('#bindBox');
+  const tag = cardEl.querySelector('#bindTag');
+  if (!box) return;
+  /* 传进来的是 IR 条目（`itemsById`），而 `light` 是**场景配置**，挂在
+     `spec.items[]` 上 —— IR 只带渲染数据，`buildFromSpec` 不会把 `light` 搬进去。
+     拿 IR 条目去读 `item.light` 永远是 undefined，卡片就会一直显示"未绑定"。
+     和位置锁（`posLocksOf`）是同一个坑：凡"场景配置"都得回查 spec。 */
+  const it = specItemOf(irItem.id) ?? irItem;
+
+  const b = boundLightOf(it);
+  const slot = b ? (flatLightRefs().find((r) => r.owner?.id === it.id)?.slot ?? null) : null;
+
+  if (!b) {
+    tag.textContent = '未绑定';
+    box.innerHTML = `
+      <div class="bindrow">
+        <label class="bindon" title="把这件物件当灯具：光会出现在它的包围盒顶上，拖动物件时光跟着走">
+          <input type="checkbox" id="bindOn"> 作为光源
+        </label>
+        <select id="bindType" disabled title="先勾上「作为光源」">
+          <option value="point">点光</option>
+          <option value="spot">聚光（筒灯）</option>
+          <option value="area">面光（灯罩）</option>
+        </select>
+      </div>
+      <div class="bindhint">勾选后会在物件顶面生成一盏光，位置/朝向相对物件，
+        可以在这里微调；亮度、颜色、锥角等进光源编辑里调。</div>`;
+    const on = box.querySelector('#bindOn');
+    const type = box.querySelector('#bindType');
+    on.addEventListener('change', () => {
+      if (on.checked) {
+        type.disabled = false;
+        /* 立刻绑：先按当前选中的类型建一盏，参数之后在物件卡片上继续改 */
+        bindLightToItem(it.id, type.value);
+      } else {
+        type.disabled = true;
+      }
+    });
+    type.addEventListener('change', () => {
+      if (on.checked) bindLightToItem(it.id, type.value);
+    });
+    return;
+  }
+
+  tag.textContent = `已绑定 · ${LIGHT_TYPE_NAMES[b.type] ?? b.type}`;
+  const pos = b.pos ?? [0, 0, 0];
+  /* 补齐三项：聚光的 rot 只有两项（Z 对它没意义）。不补的话下面按 [0,1,2]
+     渲染时 `rot[2].toFixed` 会抛，`box.innerHTML` 根本执行不到 —— 表现为
+     "换了灯型，区块整个空白"（tag 已经改好了，看着像只成功了一半）。 */
+  const rot = [0, 1, 2].map((i) => ((b.rot?.[i] ?? 0) * 180) / Math.PI);
+  const typeOpts = Object.entries(LIGHT_TYPE_NAMES)
+    .filter(([k]) => k === 'point' || k === 'spot' || k === 'area')
+    .map(([k, label]) => `<option value="${k}"${k === b.type ? ' selected' : ''}>${label}</option>`)
+    .join('');
+  box.innerHTML = `
+    <div class="bindrow">
+      <label class="bindon on"><input type="checkbox" id="bindOn" checked> 作为光源</label>
+      <select id="bindType" title="换灯型：相对位姿保留，其余参数按灯型给默认值">${typeOpts}</select>
+    </div>
+    <div class="bindrow">
+      <button class="abtn" id="bindPick" type="button" title="跳到光源编辑，调亮度 / 颜色 / 锥角 / 投影">去调光参数</button>
+    </div>
+    <div class="bindrows">
+      <div class="bindlab">相对平移</div>
+      <div class="bindvec" id="bindPos">
+        ${['X', 'Y', 'Z'].map((a, i) => `<span class="ax">${a}</span>
+          <input type="number" step="0.01" data-baxis="${i}" value="${pos[i].toFixed(3)}" title="米；相对物件自己">`).join('')}
+      </div>
+      <div class="bindlab">相对旋转</div>
+      <div class="bindvec" id="bindRot">
+        ${['X', 'Y', 'Z'].map((a, i) => `<span class="ax">${a}</span>
+          <input type="number" step="1" data-baxis="${i}" value="${rot[i].toFixed(1)}"
+            title="度；相对物件自己。${b.type === 'spot' ? '聚光只有 X/Y' : ''}"
+            ${b.type === 'spot' && i === 2 ? 'disabled' : ''}>`).join('')}
+      </div>
+      <div class="bindhint">相对物件自己的坐标：填 [0,0,0.1] 就是"物件上方 10cm"。
+        拖动或旋转这件物件，光会一起动。Z 旋转${b.type === 'spot' ? '对聚光无意义' : '跟着物件走'}。</div>
+    </div>`;
+
+  /* 取消勾选 = 解绑（烘焙成绝对灯，和光源卡片上的「解绑」是同一条路） */
+  box.querySelector('#bindOn').addEventListener('change', (e) => {
+    if (!e.target.checked && slot != null) unbindLight(slot);
+  });
+  /* 绑定态换灯型：走光源编辑同一条 `changeLightType`（它知道绑定灯要写回
+     `items[].light` 并保住相对位姿），不要在物件卡片上另写一份 */
+  box.querySelector('#bindType')?.addEventListener('change', (e) => {
+    if (slot != null) changeLightType(slot, e.target.value, { keepItemCard: true });
+  });
+  box.querySelector('#bindPick')?.addEventListener('click', () => {
+    if (slot != null) {
+      lightGizmos.setVisible(true);
+      edLightsBtn.classList.toggle('on', true);
+      edLightsBtn.textContent = '关闭光源编辑';
+      edAddLightBtn.disabled = false;
+      selectLamp(slot);
+    }
+  });
+
+  const writePos = (i, v) => {
+    const next = [...(boundLightOf(it)?.pos ?? [0, 0, 0])];
+    next[i] = v;
+    setBoundLightRel(it.id, { pos: next });
+    showPos(proxy);
+  };
+  const writeRot = (i, deg) => {
+    const next = [...(boundLightOf(it)?.rot ?? [0, 0, 0])];
+    next[i] = (deg * Math.PI) / 180;
+    /* 聚光只留 XY：Z 分量恒 0，别让一个无意义的角度漂进来 */
+    setBoundLightRel(it.id, { rot: b.type === 'spot' ? [next[0], next[1]] : next });
+  };
+
+  const showPos = (p) => {
+    const el = cardEl.querySelector('[data-pos]');
+    if (el) el.textContent = fmtPos(p.matrix.toArray());
+  };
+
+  for (const inp of box.querySelectorAll('#bindPos input')) {
+    const i = Number(inp.dataset.baxis);
+    inp.addEventListener('change', () => {
+      const v = Number(inp.value);
+      if (Number.isFinite(v)) writePos(i, v);
+    });
+    /* 长按左右拖动：和别处的数字框同一套手感 */
+    inp.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const x0 = e.clientX;
+      const v0 = Number(inp.value);
+      let moved = false;
+      inp.setPointerCapture(e.pointerId);
+      inp.classList.add('dragging');
+      const move = (ev) => {
+        const dx = ev.clientX - x0;
+        if (!moved && Math.abs(dx) < 2) return;
+        moved = true;
+        ev.preventDefault();
+        const v = Math.round((v0 + dx * 0.01) * 1000) / 1000;
+        inp.value = v.toFixed(3);
+        writePos(i, v);
+      };
+      const up = () => {
+        inp.removeEventListener('pointermove', move);
+        inp.classList.remove('dragging');
+      };
+      inp.addEventListener('pointermove', move);
+      inp.addEventListener('pointerup', up, { once: true });
+      inp.addEventListener('pointercancel', up, { once: true });
+    });
+  }
+  for (const inp of box.querySelectorAll('#bindRot input')) {
+    const i = Number(inp.dataset.baxis);
+    if (inp.disabled) continue;
+    inp.addEventListener('change', () => {
+      const v = Number(inp.value);
+      if (Number.isFinite(v)) writeRot(i, v);
+    });
+  }
+}
+
 function renderCard() {
   /* 多选：一块覆盖槽，覆盖这批物件的全部槽位 */
   if (isMulti()) { renderMultiCard(); return; }
@@ -4376,7 +4755,9 @@ function renderCard() {
       <span class="ax">Z</span><input type="number" step="1" data-axis="z" title="度；绕 Z 轴旋转">
     </div>
     <div class="sect">整件<b id="wholeTag">跟随材质</b></div>
-    <div id="wholeParams"></div>`;
+    <div id="wholeParams"></div>
+    <div class="sect">光源<b id="bindTag">未绑定</b></div>
+    <div id="bindBox"></div>`;
 
   cardEl.innerHTML = `
     <div class="hd">
@@ -4412,6 +4793,7 @@ function renderCard() {
     wireRotation(it, proxy);
     renderWholeParams(it, asset);
     setWholeTag(it);
+    wireBindBox(it, proxy, asset);
   }
   renderAnimations(it, asset);
   if (isDoorAsset) {
@@ -4667,6 +5049,8 @@ function copySelected() {
 
   const prefix = `${oldId}-s`;
   const addedMats = [];
+  /* 绑定光源跟着复制：它是物件的一部分（`deepClone(src)` 已经拷了一份），
+     不需要重映射 —— 它靠"自己是哪个物件的 light"定位，不靠 id 反查。 */
   copy.materials = (copy.materials ?? []).map((m) => {
     if (typeof m !== 'string' || !m.startsWith(prefix)) return m;
     const next = `${newId}-s${m.slice(prefix.length)}`;
@@ -4825,9 +5209,10 @@ function selectLamp(slot) {
  * 先把编辑中的值同步回场景文件，再整场重建；重建后 lampEditor.reinit 会从
  * 新槽位表重新认亮度与曲线。太阳/半球光归顶部时间条，不在这里增删。 */
 function editableLampSlots() {
-  return (spec.lights?.slots ?? []).flatMap((s, i) => (
-    s && s.type !== 'sun' && s.type !== 'hemi' ? [i] : []
-  ));
+  /* 太阳/半球光归顶部时间条，不在这里增删；绑定灯也照样能在这个列表里选 */
+  return flatLightRefs()
+    .filter((r) => r.spec.type !== 'sun' && r.spec.type !== 'hemi')
+    .map((r) => r.slot);
 }
 
 async function addLight() {
@@ -4836,16 +5221,17 @@ async function addLight() {
   try {
     syncSpec();
     const p = cameraGroundPoint();
-    const slot = spec.lights.slots.length;
+    /* 新灯插在**自由灯表的末尾**，不是扁平表的末尾 —— 扁平表后面是绑定灯，
+       插到那里会变成一个没有宿主的"绑定灯"，展平时直接消失。 */
     spec.lights.slots.push({
       type: 'point',
       color: '#ffd2a1',
       intensity: 5,
       pos: [p[0], p[1], 2.2],
-      lockPos: [false, false, false],
       distance: 4.5,
       decay: 2,
     });
+    const slot = spec.lights.slots.length - 1;
     await reloadScene();
     selectLamp(slot);
     edStatus('已添加点光源（相机前方地面上方 2.2 m）', 'ok');
@@ -4858,16 +5244,25 @@ async function addLight() {
 
 async function deleteLight(slot = lampEditor?.selected) {
   if (!lightGizmos.visible || sceneMutating || slot == null) return;
-  const old = spec.lights.slots[slot];
+  const ref = flatLightAt(slot);
+  const old = ref?.spec;
   if (!old || old.type === 'sun' || old.type === 'hemi') return;
+  /* 绑定灯只能从物件卡片上解绑（它属于那件物件）；这里只删自由灯，
+     而且是在**自由灯表**里删，不碰扁平下标。 */
+  if (ref.owner) {
+    edStatus(`这盏灯跟着「${ref.owner.label ?? ref.owner.id}」，请在物件卡片上解绑`, 'warn');
+    return;
+  }
+  const freeIdx = spec.lights.slots.indexOf(old);
+  if (freeIdx < 0) return;
   sceneMutating = true;
   try {
     syncSpec();
-    spec.lights.slots.splice(slot, 1);
+    spec.lights.slots.splice(freeIdx, 1);
     lampEditor?.select(null);
     await reloadScene();
     const left = editableLampSlots();
-    const next = left.includes(slot) ? slot : left[Math.min(slot, left.length - 1)] ?? null;
+    const next = left[Math.min(freeIdx, left.length - 1)] ?? null;
     if (next != null) selectLamp(next);
     edStatus('已删除光源', 'ok');
   } catch (e) {
@@ -4877,10 +5272,18 @@ async function deleteLight(slot = lampEditor?.selected) {
   }
 }
 
-async function changeLightType(slot, type) {
-  if (!lightGizmos.visible || sceneMutating || slot == null) return;
+/**
+ * 换灯型。`keepItemCard` = 这次是从**物件卡片**发起的，重装配之后要把物件选回来
+ * 而不是转去选灯：卡片是从那儿打开的，转走等于把用户刚做的操作从眼前抽走。
+ */
+async function changeLightType(slot, type, { keepItemCard = false } = {}) {
+  /* `lightGizmos.visible` 这条门禁只对**光源卡片**有意义（那个入口本身就在
+     光源编辑里）。从物件卡片换灯型时用户根本没收看光源实体，不该被拦住。 */
+  if (!keepItemCard && !lightGizmos.visible) return;
+  if (sceneMutating || slot == null) return;
   if (!['point', 'spot', 'area'].includes(type)) return;
-  const old = spec.lights.slots[slot];
+  const ref = flatLightAt(slot);
+  const old = ref?.spec;
   if (!old || old.type === type || old.type === 'sun' || old.type === 'hemi') return;
   sceneMutating = true;
   try {
@@ -4923,16 +5326,167 @@ async function changeLightType(slot, type) {
         new THREE.Vector3(1, 1, 1),
       ).toArray();
     }
-    spec.lights.slots[slot] = next;
+    /* 换型只换参数集：绑定灯换型后仍然是绑定灯（相对位姿保留），
+       所以写回它自己那一格，不搬去自由灯表。 */
+    if (ref.owner) {
+      /* 相对位姿留着；绝对量不能带进 items[].light */
+      const rel = {
+        ...next,
+        pos: ref.spec.pos,
+        ...(ref.spec.rot ? { rot: ref.spec.rot } : {}),
+      };
+      delete rel.matrix;
+      delete rel.target;
+      ref.owner.light = rel;
+    } else {
+      spec.lights.slots[spec.lights.slots.indexOf(old)] = next;
+    }
     lampEditor?.select(null);
     await reloadScene();
-    selectLamp(slot);
+    if (keepItemCard && ref.owner) setSelected(ref.owner.id);
+    /* 换型后相对位姿保留，槽位号也不变（展平顺序只由 items 顺序决定），照原槽选回去 */
+    else selectLamp(slot);
     edStatus(`已切换为${{ point: '点光', spot: '聚光', area: '面光' }[type]}`, 'ok');
   } catch (e) {
     edStatus(`切换灯型失败：${e.message}`, 'err');
   } finally {
     sceneMutating = false;
   }
+}
+
+/* ── 物件内嵌光源：绑定 / 解绑 / 绑定态参数 ───────────────────────
+ *
+ * 绑定 = 在 `spec.items[j].light` 上放一条相对位姿。**不需要重建场景**：
+ * 展平只是在装配时把绑定灯追加到槽位表末尾，而灯的数量变了就要 setScene……
+ * 所以「作为光源」这一次操作仍然要整场重建（库不允许运行时增删灯槽），
+ * 之后拖动物件、改相对偏移都只走 setLights，是流畅的。
+ */
+
+/** 新绑定光源的出厂值：按灯型给一套能看见的默认 */
+function defaultBoundLight(type) {
+  const common = { type, color: '#ffd2a1', intensity: 5 };
+  if (type === 'point') return { ...common, pos: [0, 0, 0.15], distance: 4.5, decay: 2, shadow: false };
+  if (type === 'spot') {
+    /* 筒灯：默认朝下（rot 0,0 → 局部 -Z，Z-up 下就是 -z） */
+    return { ...common, pos: [0, 0, 0.08], rot: [0, 0], angle: Math.PI / 4, penumbra: 0.4, distance: 6, decay: 2, shadow: true };
+  }
+  /* 面光：灯罩。宽高先给个中性值，用户可以用「用物件尺寸」一键灌进去 */
+  return { ...common, pos: [0, 0, 0.05], rot: [0, 0, 0], size: [0.4, 0.4], shadow: false };
+}
+
+/**
+ * 物件挂一盏光源（或改它的灯型）。
+ *
+ * 位置基准用**物件包围盒的顶面中心**，不是原点：原点常常在脚底，
+ * 灯挂在原点会钻进地板。用户填的是相对偏移，所以这只是个起点，能随手改。
+ */
+async function bindLightToItem(itemId, type) {
+  if (sceneMutating || !itemId) return;
+  const it = spec.items.find((p) => p.id === itemId);
+  if (!it) return;
+  const asset = assets[it.asset];
+  const proxy = proxies.get(itemId);
+  if (!asset || !proxy) return;
+
+  sceneMutating = true;
+  try {
+    syncSpec();
+    const light = defaultBoundLight(type);
+    /* 顶面中心（局部坐标）：包围盒在资产坐标（Y-up）里，换轴后 z 才是高度 */
+    const b = asset.bounds;
+    if (b) {
+      const [, max] = b;
+      const top = new THREE.Vector3(
+        (b[0][0] + max[0]) / 2, (b[0][1] + max[1]) / 2, max[2],
+      ).applyMatrix4(ASSET_Y_TO_Z);
+      light.pos = [top.x, top.y, top.z];
+    }
+    /* 框内尺寸直接灌进面光：灯罩的发光面就是这个面 */
+    if (type === 'area' && b) {
+      const size = worldSize(proxy.matrix.toArray(), b);
+      light.size = [Math.max(0.05, size[0] * 0.9), Math.max(0.05, size[1] * 0.9)];
+    }
+    it.light = light;
+    await reloadScene();
+    /* 装配会清掉选中（`onSceneReloaded` → setSelected(null)）。绑定是在**这件物件**
+       上做的操作，用户的注意力还在这张卡片上 —— 把它选回来，否则卡片当场消失，
+       看起来像"点了勾选什么都没发生"。 */
+    setSelected(itemId);
+    updateSelectionUi();
+    /* 这里**故意不**调 `selectLamp`：绑定是从物件卡片发起的，卡片要留在物件上、
+       就地变成"已绑定"的样子。转去选灯会让这张卡片消失，等于把用户刚做的操作
+       从眼前抽走。想看灯的配置，卡片里有"去光源编辑"的入口。 */
+    edStatus(`「${it.label ?? itemId}」已作为${{ point: '点光', spot: '聚光', area: '面光' }[type]}`
+      + '（拖动这件物件，光会跟着走）', 'ok');
+  } catch (e) {
+    delete it.light;
+    edStatus(`绑定光源失败：${e.message}`, 'err');
+  } finally {
+    sceneMutating = false;
+  }
+}
+
+/**
+ * 解绑：把当前**派生出来的世界位姿**烘焙成绝对灯，再塞回自由灯表。
+ *
+ * 不烘焙的话灯会当场跳回场景文件里那个相对值 —— 用户看到的是"点了解绑，灯飞了"。
+ * 插到 `lights.slots` 末尾而不是原位：`items` 的顺序就是展平顺序，往回插会
+ * 让所有绑定灯的下标整体前移。
+ */
+async function unbindLight(slot) {
+  if (sceneMutating) return;
+  const ref = flatLightAt(slot);
+  if (!ref?.owner) return;
+  const { owner } = ref;
+  sceneMutating = true;
+  try {
+    syncSpec();
+    /* 当前位置与朝向：优先用库里的真值（可能刚被拖动/曲线改过），退回展平结果 */
+    const live = renderer.describe().lights.find((l) => l.slot === slot)?.value ?? {};
+    const w = boundLightWorld(proxyMatrixOf(owner.id), ref.spec);
+    const baked = { ...ref.spec };
+    delete baked.pos;
+    delete baked.rot;
+    baked.pos = live.pos ?? w.pos;
+    if (ref.spec.type === 'spot') baked.rot = (live.rot ?? w.rot).slice(0, 2);
+    else if (ref.spec.type === 'area') baked.rot = live.rot ?? w.rot;
+
+    delete owner.light;
+    spec.lights.slots.push(baked);
+    await reloadScene();
+    selectLamp(spec.lights.slots.length - 1);
+    edStatus(`已解绑「${owner.label ?? owner.id}」的光源，位置与朝向已保留`, 'ok');
+  } catch (e) {
+    edStatus(`解绑失败：${e.message}`, 'err');
+  } finally {
+    sceneMutating = false;
+  }
+}
+
+/** 物件的世界矩阵（场景坐标）。没有代理（已删除/未装配）时退回场景文件里的值 */
+const proxyMatrixOf = (itemId) => {
+  const proxy = proxies.get(itemId);
+  if (proxy) return proxy.matrix.toArray();
+  const it = spec.items.find((p) => p.id === itemId);
+  return it ? matrixOf(it) : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+};
+
+/** 改绑定灯的相对位姿（物件卡片上那几个输入框）。只改 spec + 立刻推一次 */
+function setBoundLightRel(itemId, rel) {
+  const it = spec.items.find((p) => p.id === itemId);
+  const b = boundLightOf(it);
+  if (!b) return;
+  Object.assign(b, rel);
+  syncBoundLights();
+  /* 基线被上一步更新过，这里强制再推一次：相对量改了但物件没动，
+     只靠矩阵 diff 是发现不了的（矩阵没变，灯却该动） */
+  const slot = flatLightRefs().find((r) => r.owner?.id === itemId)?.slot;
+  if (slot == null) return;
+  const w = boundLightWorld(proxyMatrixOf(itemId), b);
+  const patch = boundLightPatch(itemId, slot, b.type, w);
+  const w2 = renderer.setLights({ slots: [patch] });
+  if (w2.length) warnings.push(...w2);
+  lightGizmos.updateSlot(slot, patch);
 }
 
 const planeHit = (e, plane) => {
@@ -4952,6 +5506,10 @@ const facingPlane = (point) => {
 function startLampDrag(e, slot) {
   const d = renderer.describe().lights.find((l) => l.slot === slot);
   if (!d?.value.pos) return;
+  /* 绑定灯的绝对位置是**算出来的**（物件矩阵 × 相对量），在视口里拖它没有意义：
+     要么改相对量、要么动物件。放过它，就走下面那条"只选中、不拖"的路。
+     判据用扁平表，不看 `describe()` —— 后者只认渲染数据，不知道"灯属于谁"。 */
+  if (flatLightAt(slot)?.owner) return;
   const pos = d.value.pos;
   const plane = facingPlane(new THREE.Vector3(...pos));
   const hit = planeHit(e, plane);
@@ -4982,7 +5540,9 @@ canvas.addEventListener('pointerdown', (e) => {
   const lampSlot = lightGizmos.hitTest(e.clientX, e.clientY);
   if (lampSlot != null) {
     selectLamp(lampSlot);
-    /* 按下就选中并准备拖动这盏灯：不进物件那条"按下只做预备"的路 */
+    /* 按下就选中并准备拖动这盏灯：不进物件那条"按下只做预备"的路。
+       绑定灯不动（`startLampDrag` 会自己放过）：它的位置属于宿主物件，
+       在视口里拖等于改一个下次装配就会被覆盖的临时值。选中照常，好去看它的参数。 */
     startLampDrag(e, lampSlot);
     return;
   }
@@ -5053,6 +5613,12 @@ canvas.addEventListener('pointermove', (e) => {
   }
   if (!press) {
     /* 悬停反馈：能拖的显示抓手，已选中的显示"可抓"，其余指针（壳体不可拖，只给 pointer） */
+    /* 灯图标在最上层，先判它：绑定灯不可拖，给的不是抓手而是普通指针 */
+    const hoverLamp = lightGizmos.hitTest(e.clientX, e.clientY);
+    if (hoverLamp != null) {
+      canvas.style.cursor = flatLightAt(hoverLamp)?.owner ? 'pointer' : 'grab';
+      return;
+    }
     setRay(e);
     const hit = raycaster.intersectObjects(pickables, false)[0];
     canvas.style.cursor = !hit ? 'default' : (hit.object.name === selectedId ? 'grab' : 'pointer');
@@ -5201,6 +5767,9 @@ const loop = () => {
     root.matrix.copy(proxy.matrix).multiply(ASSET_Y_TO_Z);
     root.matrixWorldNeedsUpdate = true;
   }
+  /* 绑定灯跟随：物件这一帧动过（拖动 / 面板输入 / 动画 / 门）就重算一次光的世界位姿。
+     diff 为空时不发补丁 —— 静止场景零开销。必须在 render 之前：不然光的位移会晚一帧。 */
+  syncBoundLights();
   updateDust(dt);
   lightGizmos.update();
   renderer.render(dt);
@@ -5513,8 +6082,12 @@ document.getElementById('copyView')?.addEventListener('click', async () => {
     });
     lampEditor = createLampEditor({
       renderer,
-      spec,
       slots: lampSlots,
+      /* 扁平槽位 → 场景文件里那个活对象：绑定灯落在 `items[].light` 上，
+         自由灯落在 `lights.slots[i]`。编辑器不自己猜这个映射。 */
+      lightAt: (slot) => flatLightAt(slot),
+      isBound: (slot) => Boolean(flatLightAt(slot)?.owner),
+      onUnbind: (slot) => unbindLight(slot),
       describeSlot: (slot) => renderer.describe().lights.find((l) => l.slot === slot) ?? null,
       getHour: () => mood?.hour ?? 16.2,
       isReady: () => lampsReady,
@@ -5562,6 +6135,27 @@ window.__dbg = {
   get assets() { return assets; },
   get spec() { return spec; },
   saveScene: () => saveScene(),
+  /* 绑定光源：验收脚本要能把整条链走一遍（绑 → 拖 → 改相对量 → 解绑）。
+     `toggleLights` 不在这里重复定义 —— 下面原有的那一处才是唯一的家，
+     对象字面量重复键会静默覆盖，多一份只会误导。 */
+  bindLight: (itemId, type) => bindLightToItem(itemId, type),
+  unbindLight: (slot) => unbindLight(slot),
+  setBoundRel: (itemId, patch) => setBoundLightRel(itemId, patch),
+  /** 扁平槽位表：{ slot, id, ownerId }。脚本用它把"哪盏灯"翻译成槽位号 */
+  flatLights: () => flatLightRefs().map((r) => ({ slot: r.slot, id: r.id, ownerId: r.owner?.id ?? null })),
+  /** 把物件挪到某个世界坐标（等价于一次拖动落点）。只改 x/y，z 保持不变 */
+  moveItem: (id, dxy) => {
+    const proxy = proxies.get(id);
+    const it = spec.items.find((x) => x.id === id);
+    if (!proxy || !it) return false;
+    const m = proxy.matrix.clone();
+    m.elements[12] += dxy[0];
+    m.elements[13] += dxy[1];
+    proxy.matrix.copy(m);
+    proxy.updateMatrixWorld(true);
+    renderer.setTransforms([{ id, matrix: m.toArray() }]);
+    return true;
+  },
   saveView: () => saveView(),
   /* 导出配置：场景 + 视角一份 JSON（复制/下载按钮共用它），检查脚本按它断言往返一致 */
   exportBundle: () => exportBundle(),

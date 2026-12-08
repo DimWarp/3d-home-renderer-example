@@ -41,7 +41,8 @@ async function dragInput(page, selector, dx) {
 }
 
 const readCard = (page) => page.evaluate(() => ({
-  vals: [...document.querySelectorAll('#scaleRow input')].map((i) => Number(i.value)),
+  /* 只认数字框：行里还有别的 input（等比勾选、位置锁），`Number('on')` 会是 NaN */
+  vals: [...document.querySelectorAll('#scaleRow input[data-axis]')].map((i) => Number(i.value)),
   uniform: document.getElementById('uniScale').checked,
 }));
 

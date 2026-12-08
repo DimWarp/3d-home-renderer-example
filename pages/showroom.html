@@ -314,6 +314,33 @@
     font-family:inherit}
   #card .reset:hover:not(:disabled){color:#dbe3f0;border-color:#465a7a}
   #card .reset:disabled{opacity:.4;cursor:default}
+  /* 物件卡片的「光源」区块：绑定开关 + 相对位姿 */
+  #card .bindrow{display:flex;align-items:center;gap:6px;margin:4px 0}
+  #card .bindon{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:#9fb6d4;
+    cursor:pointer;user-select:none;white-space:nowrap}
+  #card .bindon input{width:12px;height:12px;margin:0;accent-color:#5b8ff0;cursor:pointer}
+  #card .bindon.on{color:#ffd678}
+  #card .bindrow select{flex:1;min-width:0;background:#111722;border:1px solid #33405a;
+    border-radius:4px;color:#e8ecf4;padding:2px 4px;font-size:11px;font-family:inherit}
+  #card .bindrow select:disabled{opacity:.4;cursor:not-allowed}
+  #card .bindrows{margin:2px 0 4px}
+  #card .bindlab{font-size:10px;color:#6f7d92;margin:5px 0 2px;letter-spacing:.02em}
+  #card .bindvec{display:grid;grid-template-columns:12px 1fr 12px 1fr 12px 1fr;gap:4px;
+    align-items:center}
+  #card .bindvec .ax{font:10px/1 ui-monospace,Consolas,monospace;color:#6f7d92;text-align:center}
+  #card .bindvec input{width:100%;box-sizing:border-box;background:#111722;border:1px solid #33405a;
+    border-radius:4px;color:#e8ecf4;padding:2px 3px;font-size:11px;
+    font-variant-numeric:tabular-nums}
+  #card .bindvec input:focus{outline:none;border-color:#5b8ff0}
+  #card .bindvec input.dragging{cursor:ew-resize;user-select:none;background:#0d1320}
+  #card .bindvec input:disabled{opacity:.4;cursor:not-allowed;background:#0c1118}
+  #card .bindhint{margin-top:5px;color:#6f7d92;font-size:10.5px;line-height:1.5}
+  /* 光源卡片：绑定态 */
+  #lampCard .lhost{color:#ffd678;font-size:11.5px;flex:1;min-width:0;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #lampCard .lvec.lro{color:#9fb6d4;font-variant-numeric:tabular-nums;font-size:11px;
+    font-family:ui-monospace,Consolas,monospace}
+  #lampCard .lrohint{font-weight:400;font-size:10px;color:#6f7d92;margin-left:6px}
   #card .foot{margin-top:10px;padding-top:8px;border-top:1px dashed rgba(120,150,200,.2);
     color:#7d8ba0;font-size:11px;display:flex;justify-content:space-between;gap:8px}
   #card .foot b{font-weight:600;color:#9fb6d4}

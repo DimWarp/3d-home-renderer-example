@@ -215,7 +215,10 @@ const vec2 = (k, v, step = 0.01, labels = ['x', 'y']) => `<span class="lvec">${
  * @param {(slot:number)=>void} [o.onDelete] 删掉这盏灯：槽位数量变了，页面要整场重建
  * @param {(slot:number, type:string)=>void} [o.onTypeChange] 换灯型：同样要整场重建
  */
-export function createLampEditor({ renderer, spec, slots, describeSlot, getHour, onPersist, onGeomChange, onDelete, onTypeChange, isReady }) {
+export function createLampEditor({
+  renderer, slots, describeSlot, getHour, onPersist, onGeomChange, onDelete, onTypeChange,
+  onUnbind, onRebind, isReady, lightAt, isBound,
+}) {
   let currentSlots = slots;
   const state = new Map();
   let selected = null;
@@ -225,8 +228,11 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
   /** 时刻曲线是否参与。关掉 = 固定布光（灯就按设置亮度直出，和场景文件一致） */
   let curvesOn = true;
 
-  const slotSpec = (slot) => spec.lights.slots[slot] ?? null;
-  /** 逐轴位置锁：存在场景文件的灯槽上，重开页面还在 */
+  /** 扁平槽位 → 场景文件里那个活对象（由页面注入，绑定灯落在 `items[].light`） */
+  const slotSpec = (slot) => lightAt?.(slot)?.spec ?? null;
+  /** 这盏灯是不是绑在物件上：绑着的时候位置/朝向由宿主驱动，卡片上不给改 */
+  const boundOf = (slot) => isBound?.(slot) === true;
+  /** 逐轴位置锁：存在场景文件的灯槽上，重开页面还在。绑定灯不需要（跟着宿主走） */
   const locksOf = (slot) => [0, 1, 2].map((i) => slotSpec(slot)?.lockPos?.[i] === true);
   /** 常驻补光：冷色 + 远距离的 point，和场景装配里认的是同一口径 */
   const kindOf = (slot) => {
@@ -377,11 +383,21 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
     const has = (k) => d.fields.some((f) => f.key === k);
     const field = (k) => d.fields.find((f) => f.key === k);
     const rows = [];
-    /* 类型与删除放在一起：换类型/删灯都改槽位表（数量与类型在 setScene 时定死），
-       所以这两件事交给页面整场重建，本模块只把用户的选择喊出去。 */
-    rows.push(ROW('类型', `<select data-param="type" title="换灯型会重建场景">
+    const bound = boundOf(selected);
+    const hostLabel = bound ? (lightAt?.(selected)?.owner?.label
+      ?? lightAt?.(selected)?.owner?.id ?? '物件') : null;
+    /* 绑定灯：位置与朝向由宿主物件驱动，不给改（改了下一秒就被重算覆盖，只会让人困惑）。
+       换灯型也只能在物件卡片上做 —— 那是"这件东西是不是灯具"的问题，不是这盏灯的属性。 */
+    if (bound) {
+      rows.push(ROW('绑定', `<span class="lhost" title="这盏灯跟着物件走：拖动物件，光一起动">跟随「${hostLabel}」</span>
+        <button class="abtn" id="lampUnbind" type="button" title="解绑：把当前位置与朝向烘焙成绝对值">解绑</button>`));
+    } else {
+      /* 类型与删除放在一起：换类型/删灯都改槽位表（数量与类型在 setScene 时定死），
+         所以这两件事交给页面整场重建，本模块只把用户的选择喊出去。 */
+      rows.push(ROW('类型', `<select data-param="type" title="换灯型会重建场景">
       ${['point', 'spot', 'area'].map((t) => `<option value="${t}"${t === d.type ? ' selected' : ''}>${LIGHT_NAMES[t]}</option>`).join('')}
       </select><button class="abtn" id="lampDelete" type="button" title="删掉这盏灯（会重建场景）">删除</button>`));
+    }
     /* 参数分组：前三项每种灯都有，后面几项按灯型从 describe().fields 读，
        不在 UI 里另抄一份类型→字段表。 */
     rows.push('<div class="lsec">通用参数<b>数字框按住左右拖可连续调</b></div>');
@@ -394,7 +410,13 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
        sun/spot/point 的 fields 里有它（由库给，页面不抄类型表）；点光是 6 遍 cube map，更贵。 */
     if (has('shadow')) rows.push(ROW('投影', `<label class="lcheck"><input type="checkbox"
       data-param="shadow" data-bool="1" ${v.shadow ? 'checked' : ''}>投出阴影</label>`));
-    if (has('pos')) rows.push(ROW('位置', vec('pos', v.pos ?? [0, 0, 0], 0.01, locksOf(selected))));
+    /* 位置/朝向：绑定态下是宿主的派生值，输入框只读显示（让人看得见光在哪，但改不了） */
+    if (has('pos')) {
+      rows.push(ROW('位置', bound
+        ? `<span class="lvec lro">${(v.pos ?? [0, 0, 0]).map((x) => round(x, 2)).join(' / ')}</span>
+           <b class="lrohint">由宿主驱动</b>`
+        : vec('pos', v.pos ?? [0, 0, 0], 0.01, locksOf(selected))));
+    }
     rows.push(`<div class="lsec">${LIGHT_NAMES[d.type] ?? d.type}参数</div>`);
     /* 面光：宽/长是 RectAreaLight 自己的 width/height；三轴旋转是欧拉角（度），
        聚光没有 Z 轴——拿掉靶点，直接用 [rx, ry] 控制朝向。 */
@@ -402,9 +424,13 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
     if (has('rot')) {
       const rot = v.rot ?? [0, 0, 0];
       const two = field('rot')?.type === 'vec2';
-      rows.push(ROW(two ? '朝向 XY' : '三轴旋转',
-        two ? vec2('rot', [degOf(rot[0]), degOf(rot[1])], 0.5, ['绕X', '绕Y'])
-            : vec('rot', [degOf(rot[0]), degOf(rot[1]), degOf(rot[2])], 0.5)));
+      const shown = two
+        ? [degOf(rot[0]), degOf(rot[1])]
+        : [degOf(rot[0]), degOf(rot[1]), degOf(rot[2])];
+      rows.push(ROW(two ? '朝向 XY' : '三轴旋转', bound
+        ? `<span class="lvec lro">${shown.map((x) => round(x, 1)).join(' / ')}°</span>
+           <b class="lrohint">由宿主驱动</b>`
+        : two ? vec2('rot', shown, 0.5, ['绕X', '绕Y']) : vec('rot', shown, 0.5)));
     }
     if (has('angle')) {
       rows.push(ROW('锥角', `<input type="range" min="${degOf(field('angle').min)}" max="${degOf(field('angle').max)}"
@@ -435,7 +461,7 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
       鼠标移到曲线上有白线，显示那一刻的时间与倍率。</div>`);
     return `
       <div class="lhd"><span class="lnm">${LIGHT_NAMES[d.type] ?? d.type}</span>
-        <span class="lid">槽 ${d.slot}${d.off ? ' · 关着' : ''}</span>
+        <span class="lid">${bound ? '绑定' : `槽 ${d.slot}`}${d.off ? ' · 关着' : ''}</span>
         <button class="abtn" id="lampClose" type="button" title="关掉这张卡片（Esc）">关闭</button></div>
       ${rows.join('')}`;
   };
@@ -526,6 +552,9 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
     el.querySelector('#lampDelete')?.addEventListener('click', () => {
       if (selected != null) onDelete?.(selected);
     });
+    el.querySelector('#lampUnbind')?.addEventListener('click', () => {
+      if (selected != null) onUnbind?.(selected);
+    });
     el.querySelector('[data-param="type"]')?.addEventListener('change', (e) => {
       if (selected != null) onTypeChange?.(selected, e.target.value);
     });
@@ -536,7 +565,9 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
         if (!st) return;
         const next = locksOf(selected);
         next[Number(box.dataset.lockAxis)] = box.checked;
-        st.lockPos = next;
+        /* 三轴都开放就别留字段：`lockPos` 只表示"这里被锁过" */
+        if (next.some(Boolean)) st.lockPos = next;
+        else delete st.lockPos;
         render();
       });
     }
@@ -804,6 +835,8 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
       const st = state.get(selected);
       return st ? round(curveAt(h, st.curve), 4) : null;
     },
+    /** 卡片外（物件卡片的绑定区块）要用：这盏灯此刻的位置/朝向，只读 */
+    valueOf: (slot) => describeSlot(slot)?.value ?? null,
     /** 验收用：这盏灯现在设置多少、曲线几个点、此刻实际多少 */
     info: () => ({
       selected,

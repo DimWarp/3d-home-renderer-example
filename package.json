@@ -25,6 +25,8 @@
     "glb:check": "node tools/glb-file-material-check.mjs",
     "lights:check": "node tools/lights-check.mjs",
     "lamp:check": "node tools/lamp-check.mjs",
+    "bind:check": "node tools/bind-check.mjs",
+    "bind:ui": "node tools/bind-ui-check.mjs",
     "overlay:check": "node tools/overlay-check.mjs",
     "detail:check": "node tools/detail-check.mjs",
     "panel:check": "node tools/panel-check.mjs",
