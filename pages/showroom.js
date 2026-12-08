@@ -63,11 +63,234 @@ function scaleUv(g, d) {
   return g;
 }
 
+/* ── 墙体：轴对齐盒 + 洞口 + 可挖掉的面 ──────────────────────────
+ *
+ * 一面墙中间开了窗/门就**不要**拆成几个盒子：拆开会在洞口四周留下一圈背靠背
+ * 贴合的面（两个盒子各一个面在同一平面上），透明材质下就是两层叠加。
+ *
+ * 为什么自写网格而不用 `ExtrudeGeometry`：`ExtrudeGeometry` 的盖面是 earcut 三角化的，
+ * 挖不掉"大面上一条通高的矩形带"（切割线不会正好落在三角形边上，只能后处理筛三角形，
+ * 而条带接触外轮廓边界时 earcut 不接受）。墙体所有面都是轴对齐矩形，
+ * "矩形减矩形条带"按切割线切成网格单元、丢掉落在条带内的单元就够了。
+ *
+ * 坐标口径：几何**直接用场景坐标**（库把 Y-up 转 Z-up 是 `world = (gx, −gz, gy)`，
+ * 所以这里要写成 gx = x、gy = z、gz = −y），item 的 pos 归零。
+ * UV 天然是米制（矩形面的 UV 就是坐标），`uvMeters` 给 [1,1]，不再过 scaleUv。 */
+
+const WALL_AXES = { x: 0, y: 1, z: 2 };
+
+/** `wallQuad` 内部用的面内两轴（轴号升序）：ax=0 → (y,z)，ax=1 → (x,z)，ax=2 → (x,y) */
+const quadAxes = (ax) => [ax === 0 ? 1 : 0, ax === 2 ? 1 : 2];
+
+/** 墙体在世界里的轴对齐包围盒（场景坐标） */
+function wallBox(d) {
+  return { lo: d.lo.slice(), hi: d.hi.slice(), thin: WALL_AXES[d.thin] ?? 0 };
+}
+
+/**
+ * 一个矩形面：轴 `ax` 固定在 `c`，另两轴取 [a0,a1] × [b0,b1]（顺序见 `quadAxes`）。
+ * `skip` 是同平面上的矩形条带数组（[[u0,u1,v0,v1], ...]，与 a/b 同序），落在条带内的单元不生成。
+ * UV = 该面在另两轴上的坐标（米），与 ExtrudeGeometry 的口径一致。
+ */
+function wallQuad(out, ax, c, sign, a0, a1, b0, b1, skip) {
+  const [ua, va] = quadAxes(ax);
+  /* 切割线：把条带边界并进坐标序列，单元中心落在条带内就丢 */
+  const cuts = (lo, hi, which) => {
+    const s = new Set([lo, hi]);
+    for (const r of skip ?? []) {
+      for (const v of [r[which * 2], r[which * 2 + 1]]) if (v > lo + 1e-9 && v < hi - 1e-9) s.add(v);
+    }
+    return [...s].sort((p, q) => p - q);
+  };
+  const us = cuts(a0, a1, 0), vs = cuts(b0, b1, 1);
+  for (let i = 0; i + 1 < us.length; i++) {
+    for (let j = 0; j + 1 < vs.length; j++) {
+      const uc = (us[i] + us[i + 1]) / 2, vc = (vs[j] + vs[j + 1]) / 2;
+      if ((skip ?? []).some((r) => uc > r[0] && uc < r[1] && vc > r[2] && vc < r[3])) continue;
+      const p = (u, v) => { const q = [0, 0, 0]; q[ax] = c; q[ua] = u; q[va] = v; return q; };
+      const q00 = p(us[i], vs[j]), q10 = p(us[i + 1], vs[j]);
+      const q01 = p(us[i], vs[j + 1]), q11 = p(us[i + 1], vs[j + 1]);
+      /* 绕向：法线 = sign × 轴向。u × v 的手性取决于 (ua, va, ax) 是不是循环排列：
+         ax=0 → (y,z) 循环 → 正；ax=1 → (x,z) 反循环 → 负；ax=2 → (x,y) 循环 → 正。
+         所以 ccw 顺序给出的是 +axis（ax≠1）或 −axis（ax=1）。 */
+      const ccw = (sign > 0) === (ax !== 1);
+      const tris = ccw ? [q00, q10, q11, q00, q11, q01] : [q00, q11, q10, q00, q01, q11];
+      for (const q of tris) out.push({ p: q, n: [0, 0, 0], uv: [q[ua], q[va]] });
+      for (let k = 0; k < 6; k++) out[out.length - 1 - k].n[ax] = sign;
+    }
+  }
+}
+
+/**
+ * 生成一面墙的几何。
+ * @param d      形状定义（lo / hi / thin / holes）
+ * @param cuts   要挖掉的区域：{ 面: [[u0,u1,v0,v1], ...] }，键是 `'+x' '-x' '+y' '-y' '+z' '-z'`
+ * @param drops  整个不生成的面：Set，内容同 cuts 的键
+ */
+function makeWall(d, cuts = {}, drops = new Set()) {
+  const { lo, hi, thin } = wallBox(d);
+  const out = [];
+  /* 6 个外表面。洞口在厚度轴的两个大面上要挖掉 —— 洞口矩形本来就定义在
+     垂直于 thin 的平面里，而 `quadAxes(thin)` 正是这两个轴，可以直接当 skip 用。 */
+  for (const ax of [0, 1, 2]) {
+    for (const sign of [1, -1]) {
+      const key = `${sign > 0 ? '+' : '-'}${'xyz'[ax]}`;
+      if (drops.has(key)) continue;
+      const c = sign > 0 ? hi[ax] : lo[ax];
+      const [ua, va] = quadAxes(ax);
+      const skip = ax === thin ? [...(cuts[key] ?? []), ...(d.holes ?? [])] : cuts[key];
+      wallQuad(out, ax, c, sign, lo[ua], hi[ua], lo[va], hi[va], skip);
+    }
+  }
+  /* 洞口四壁：法线朝向洞内（把洞口围出一个"井"）。
+     每条壁的平面轴是洞口平面的某一轴，另两轴由 `quadAxes` 决定 ——
+     必须按它的顺序取值，否则 thin 不是 y 时 x/y 会传反（面直接横到墙外）。 */
+  const [hu, hv] = quadAxes(thin);      // 洞口定义所在的两个轴
+  for (const [h0, h1, h2, h3] of d.holes ?? []) {
+    const range = (axis) => (axis === thin ? [lo[thin], hi[thin]]
+      : axis === hu ? [h0, h1] : [h2, h3]);
+    for (const [c, sign] of [[h0, 1], [h1, -1]]) {        // 洞口的两条 u 边
+      const [qa, qb] = quadAxes(hu);
+      wallQuad(out, hu, c, sign, ...range(qa), ...range(qb));
+    }
+    for (const [c, sign] of [[h2, 1], [h3, -1]]) {        // 洞口的两条 v 边
+      const [qa, qb] = quadAxes(hv);
+      wallQuad(out, hv, c, sign, ...range(qa), ...range(qb));
+    }
+  }
+  const pos = new Float32Array(out.length * 3);
+  const nor = new Float32Array(out.length * 3);
+  const uv = new Float32Array(out.length * 2);
+  out.forEach((v, i) => {
+    /* 库换轴：world = (gx, −gz, gy) */
+    pos[i * 3] = v.p[0]; pos[i * 3 + 1] = v.p[2]; pos[i * 3 + 2] = -v.p[1];
+    nor[i * 3] = v.n[0]; nor[i * 3 + 1] = v.n[2]; nor[i * 3 + 2] = -v.n[1];
+    uv[i * 2] = v.uv[0]; uv[i * 2 + 1] = v.uv[1];
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return g;
+}
+
+/** 墙体洞口在世界坐标里的矩形（沿厚度轴展开成完整厚度） */
+function wallHoles(d) {
+  const { lo, hi, thin } = wallBox(d);
+  const ua = thin === 0 ? 1 : 0, va = thin === 2 ? 1 : 2;
+  return (d.holes ?? []).map(([u0, u1, v0, v1]) => ({ ua, va, u0, u1, v0, v1, t0: lo[thin], t1: hi[thin] }));
+}
+
+/* ── 墙 × 墙的贴合面分析 ───────────────────────────────────────
+ *
+ * 两面墙各有一个面落在同一平面上、法线相反（背靠背）、贴合区域非空时，
+ * 这块区域在两个材质都双面渲染时是**两层半透明叠加**。
+ *
+ * 处理规则：
+ *   · 小面（大面上一块局部）整个不生成，大面挖掉重叠的那一块
+ *   · 两面等大（互相完全落在对方内）→ 两个面都不生成
+ *
+ * 判据必须带"法线相反"：同向共面是**拼接**（两块地板的顶面首尾相接），
+ * 挖掉任何一块都会露洞。只有背靠背才跳。
+ *
+ * 挖大面之后那个位置没有任何面了，视线会穿进墙体内部、撞上对面的面。
+ * 所以只在两边材质都是双面时才用挖过的几何 —— 单面材质下背面被剔除，墙会被看穿。 */
+const WALL_EPS = 1e-6;
+
+/** 两个墙体在世界里的贴合面列表：`[{ a, b, ax, c, rect }]`，rect = [u0,u1,v0,v1]（另两轴） */
+function wallContacts(walls) {
+  const out = [];
+  const ids = Object.keys(walls);
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      const A = wallBox(walls[ids[i]]), B = wallBox(walls[ids[j]]);
+      for (const ax of [0, 1, 2]) {
+        /* A 的 +ax 面 贴着 B 的 −ax 面，或者反过来 */
+        const pairs = [[A.hi[ax], B.lo[ax], 1, -1], [A.lo[ax], B.hi[ax], -1, 1]];
+        for (const [c, c2, sa, sb] of pairs) {
+          if (Math.abs(c - c2) > WALL_EPS) continue;
+          const ua = ax === 0 ? 1 : 0, va = ax === 2 ? 1 : 2;
+          const u0 = Math.max(A.lo[ua], B.lo[ua]), u1 = Math.min(A.hi[ua], B.hi[ua]);
+          const v0 = Math.max(A.lo[va], B.lo[va]), v1 = Math.min(A.hi[va], B.hi[va]);
+          if (u1 - u0 <= WALL_EPS || v1 - v0 <= WALL_EPS) continue;   // 只共享一条棱，不是贴合
+          out.push({ a: ids[i], b: ids[j], ax, c, sa, sb, ua, va, rect: [u0, u1, v0, v1] });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** 贴合区域是否等于 A 的那个整个面（差值在容差内） */
+function coversWholeFace(box, ua, va, rect) {
+  return Math.abs(rect[0] - box.lo[ua]) < WALL_EPS && Math.abs(rect[1] - box.hi[ua]) < WALL_EPS
+    && Math.abs(rect[2] - box.lo[va]) < WALL_EPS && Math.abs(rect[3] - box.hi[va]) < WALL_EPS;
+}
+
+/**
+ * 要挖的矩形条带 = 贴合矩形 **减去** 洞口。
+ * 洞口里本来就没有面，再挖一次是空操作；而且洞口四壁在洞口边界上，
+ * 挖掉贴合区里紧邻洞口的条带时，边界不能越过洞口边缘。
+ * 一个矩形减若干矩形按"u 方向切片"处理：把贴合矩形按洞口的 u 边界切开，
+ * 每一段再按 v 边界切，只留下真正在洞口外的那些块。
+ */
+function cutRectsMinusHoles(d, ua, va, rect) {
+  const holes = wallHoles(d).filter((h) => h.ua === ua && h.va === va);
+  let pieces = [rect];
+  for (const h of holes) {
+    const next = [];
+    for (const [u0, u1, v0, v1] of pieces) {
+      const hu0 = Math.max(u0, h.u0), hu1 = Math.min(u1, h.u1);
+      const hv0 = Math.max(v0, h.v0), hv1 = Math.min(v1, h.v1);
+      if (hu1 - hu0 <= WALL_EPS || hv1 - hv0 <= WALL_EPS) { next.push([u0, u1, v0, v1]); continue; }
+      /* 洞口的 u 范围外侧：整段保留 */
+      if (hu0 - u0 > WALL_EPS) next.push([u0, hu0, v0, v1]);
+      if (u1 - hu1 > WALL_EPS) next.push([hu1, u1, v0, v1]);
+      /* 洞口的 u 范围内：v 方向上下两段保留 */
+      if (hv0 - v0 > WALL_EPS) next.push([hu0, hu1, v0, hv0]);
+      if (v1 - hv1 > WALL_EPS) next.push([hu0, hu1, hv1, v1]);
+    }
+    pieces = next;
+  }
+  return pieces;
+}
+
+/**
+ * 给每面墙算出两套"挖法"：
+ *   full —— 不挖（单面材质用，任何时候都不漏）
+ *   cut  —— 按贴合关系挖（两边都双面时用）
+ * 返回 `{ id: { full, cut } }`，cut 为 null 表示这面墙没有贴合面，两套一样。
+ */
+function buildWallGeometries(walls) {
+  const contacts = wallContacts(walls);
+  const cuts = {}, drops = {};
+  for (const id of Object.keys(walls)) { cuts[id] = {}; drops[id] = new Set(); }
+  for (const k of contacts) {
+    const boxA = wallBox(walls[k.a]), boxB = wallBox(walls[k.b]);
+    const keyA = `${k.sa > 0 ? '+' : '-'}${'xyz'[k.ax]}`, keyB = `${k.sb > 0 ? '+' : '-'}${'xyz'[k.ax]}`;
+    const wholeA = coversWholeFace(boxA, k.ua, k.va, k.rect);
+    const wholeB = coversWholeFace(boxB, k.ua, k.va, k.rect);
+    if (wholeA) drops[k.a].add(keyA);
+    else (cuts[k.a][keyA] ??= []).push(...cutRectsMinusHoles(walls[k.a], k.ua, k.va, k.rect));
+    if (wholeB) drops[k.b].add(keyB);
+    else (cuts[k.b][keyB] ??= []).push(...cutRectsMinusHoles(walls[k.b], k.ua, k.va, k.rect));
+  }
+  const out = {};
+  for (const [id, d] of Object.entries(walls)) {
+    const full = makeWall(d);
+    const touched = drops[id].size > 0 || Object.keys(cuts[id]).length > 0;
+    out[id] = { full, cut: touched ? makeWall(d, cuts[id], drops[id]) : null, contacts: contacts.filter((k) => k.a === id || k.b === id) };
+  }
+  return out;
+}
+
 function makeShape(d) {
   let g;
   /* 场景尺寸 (w,h,d)：x=宽、y=进深、z=高；库几何是 Y-up，要换成 (w,d,h) */
   if (d.type === 'plane') g = new THREE.PlaneGeometry(d.w, d.h);
   else if (d.type === 'sphere') g = new THREE.SphereGeometry(d.r ?? 0.05, 20, 14);
+  /* 墙体不在这里生成：它要按"相邻墙体"决定挖哪一面，见 buildFromSpec 里的 wallGeo */
+  else if (d.type === 'wall') return null;
   else g = new THREE.BoxGeometry(d.w, d.d, d.h);
   return scaleUv(g, d);
 }
@@ -611,6 +834,9 @@ let itemsById = new Map();
 let labels = new Map();
 let warnings = [];
 let fileMaterialIds = new Set();
+/** 墙体几何：`{ id: { full, cut, contacts } }`，装配时由 buildWallGeometries 填。
+ *  cut 是"按贴合关系挖掉重叠面"的那一份，只有两边材质都双面时才换上。 */
+let wallGeos = {};
 /** 装配完成后由界面层接一段（清选中、清缓存）；装配本身不认识 UI */
 let onSceneReloaded = null;
 /** 环境时间（太阳/月亮）。底部才建，装配回调里用可选链 —— 初始装配早于它 */
@@ -895,6 +1121,38 @@ function syncLightGizmos() {
 }
 
 /**
+ * 按当前材质决定每面墙用哪份几何：与某个邻居贴合、且**两边都是双面**时换挖过的那份。
+ *
+ * 为什么两边都要双面：挖掉之后那个位置没有任何面，视线会穿进墙体内部撞上对面的面。
+ * 单面材质下背面被剔除，墙就被看穿了。双面才安全（看到的是墙外侧的里子，颜色一样）。
+ *
+ * 换材质走 `patch({op:'materials'})`，不重建 mesh，所以这里直接改 `mesh.geometry`。
+ * 装配后、每次换材质后都要调一次。
+ */
+function syncWallGeometry() {
+  const root = renderer.actors?.parent;
+  if (!root) return;
+  const meshOf = (id) => {
+    let m = null;
+    root.traverse((o) => { if (!m && o.isMesh && o.name === id) m = o; });
+    return m;
+  };
+  const doubleSided = (id) => {
+    const m = meshOf(id);
+    const mat = m && (Array.isArray(m.material) ? m.material[0] : m.material);
+    return Boolean(mat && mat.side === THREE.DoubleSide);
+  };
+  for (const [id, g] of Object.entries(wallGeos)) {
+    if (!g.cut) continue;
+    const mesh = meshOf(id);
+    if (!mesh) continue;
+    const want = doubleSided(id) && g.contacts.some((k) => doubleSided(k.a === id ? k.b : k.a));
+    const next = want ? g.cut : g.full;
+    if (mesh.geometry !== next) mesh.geometry = next;
+  }
+}
+
+/**
  * 固定布光：把灯按**场景文件里写的值**原样推回，关掉时刻曲线。
  *
  * 为什么需要它：mood 会按时刻重算太阳颜色/强度（16 点是一盏暖橙的落日），
@@ -937,8 +1195,12 @@ async function buildFromSpec() {
   /* 旧 actors 里引用的是上一批 GLB 的贴图；必须在 setScene 释放它们之前摘掉 */
   clearActors();
   const nextAssets = {};
+  /* 墙体要**一起**算：挖哪一面取决于相邻墙体，所以先收集全部定义再分析 */
+  const wallShapes = Object.fromEntries(
+    Object.entries(spec.shapes).filter(([, d]) => d.type === 'wall'));
+  wallGeos = buildWallGeometries(wallShapes);
   for (const [id, d] of Object.entries(spec.shapes)) {
-    const g = makeShape(d);
+    const g = d.type === 'wall' ? wallGeos[id].full : makeShape(d);
     /* makeShape 里 scaleUv 已把 UV 乘到米（8×4 的地板 UV 就是 0~8 / 0~4），
        所以 IR 的 uvMeters 必须是 [1,1] —— 库 shader 还会再乘一次 uvMeters，
        照抄 spec 的 [8,4] 会变成 64×16 米，骨料/木纹在 x 方向多铺 4 倍被拉长。
@@ -1154,6 +1416,7 @@ async function buildFromSpec() {
   warnings = renderer.setScene(nextIr);
   applyOverridesFromSpec();
   syncLightGizmos();
+  syncWallGeometry();
   /* setScene 把灯重置成 IR 里的初值，曲线那一步得重来一遍。
      亮度与曲线来自场景文件，所以先 reinit 再从当前时刻落值。 */
   lampsReady = true;
@@ -1467,6 +1730,17 @@ const BASE_NAMES = {
 
 let selectedId = null;
 let posEl = null;
+
+/* ── 多选（Ctrl/⌘ + 点击）──────────────────────────────────────────────
+   多选只为一件事：把一个材质**覆盖到一批物件的全部槽位**。所以多选态下：
+   · 不拖动（拖动要一份"拖谁、拖到哪"的定义，多选没有）
+   · 不显示单件的那些东西（尺寸/位置/缩放/整件覆盖/动画）
+   · 卡片上只有一个材质槽，初值恒为「请选择覆盖材质」——不管各件原来是什么料，
+     下拉都不预选任何项，否则用户会以为"已经是这个材质了"。 */
+const multiIds = new Set();
+/** 多选时那个覆盖槽当前选中的值：`null` = 还没选（占位项） */
+let multiBase = null;
+const isMulti = () => multiIds.size > 0;
 
 /* ── 左侧：场景级渲染参数（内容全部来自 describe()）────────────────────
  *
@@ -2801,6 +3075,8 @@ const applySlotMaterial = (item, i, entry) => {
   const slots = new Array(item.materials.length).fill(undefined);
   slots[i] = entry.desc;
   renderer.patch([{ op: 'materials', id: item.id, slots }]);
+  /* 材质换了 side 可能跟着变（玻璃强制双面），墙体要重新决定用哪份几何 */
+  syncWallGeometry();
 };
 
 /**
@@ -3092,6 +3368,7 @@ function renderSlotParams(item, asset, i) {
       case 'thickness': return pbr.thickness ?? p.def;
       case 'attenuationColor': return pbr.attenuationColor ?? p.def;
       case 'ior': return pbr.ior ?? p.def;
+      case 'blockLight': return pbr.blockLight ?? p.def;
       case 'sheen': return pbr.sheen ?? p.def;
       case 'sheenColor': return pbr.sheenColor ?? p.def;
       case 'sheenRoughness': return pbr.sheenRoughness ?? p.def;
@@ -3136,6 +3413,7 @@ function renderSlotParams(item, asset, i) {
       case 'thickness': pbr.thickness = v; break;
       case 'attenuationColor': pbr.attenuationColor = v; break;
       case 'ior': pbr.ior = v; break;
+      case 'blockLight': pbr.blockLight = v; break;
       case 'sheen': pbr.sheen = v; break;
       case 'sheenColor': pbr.sheenColor = v; break;
       case 'sheenRoughness': pbr.sheenRoughness = v; break;
@@ -3756,7 +4034,272 @@ function wireDoorSlots(item) {
   });
 }
 
+/* ── 多选卡片：只有一个「覆盖材质」槽 ─────────────────────────────────
+   下拉初值是占位项「请选择覆盖材质」—— 不管各件原来是什么料都不预选，
+   预选任何一项都会让人以为"已经是这个材质了"。
+
+   选完之后下拉**停在这个基底上**，下面出它的参数面；调参会同时落到全部
+   选中物件的全部槽位。但这个"覆盖上下文"只对**当前这批物件**有效：
+   多选集合一变（增/减一件）就失效，下拉回占位项 —— 界面上不再暗示
+   "这些物件现在是这个材质"，要重新选一次才能继续同步调整。 */
+function renderMultiCard() {
+  const ids = [...multiIds];
+  const totalSlots = ids.reduce((n, id) => {
+    const it = itemsById.get(id);
+    return n + (it ? Math.max(1, assets[it.asset]?.slots ?? 1) : 0);
+  }, 0);
+  /* 层级物件（门、吊扇）：IR 里的 item 是 visible:false 的占位，画面渲染的是节点树里
+     GLB 自带材质，patch 改不到它们。覆盖对它们无效，得在卡片上说清楚。 */
+  const hier = ids.filter((id) => assets[itemsById.get(id)?.asset]?.hierarchy);
+  const names = ids.map((id) => labels.get(id) ?? id);
+  const opts = baseOptions()
+    .map(([v, l]) => `<option value="base:${v}"${multiBase === v ? ' selected' : ''}>${l}</option>`)
+    .join('');
+  cardEl.innerHTML = `
+    <div class="hd">
+      <div class="meta"><span class="nm">多选 ${ids.length} 件</span><span class="id">${totalSlots} 个槽位</span></div>
+    </div>
+    <div class="sub">${names.map(escHtml).join(' · ')}</div>
+    <div class="sect">覆盖材质<b id="slotHead">${
+      multiBase ? baseLabel(multiBase) : '请选择覆盖材质'
+    }</b></div>
+    <div class="slot on">
+      <span class="no">全</span>
+      <select id="multiSel"><option value=""${multiBase ? '' : ' selected'}>请选择覆盖材质</option>${opts}</select>
+    </div>
+    <div class="params" id="slotParams"><div class="empty">${
+      multiBase ? '' : `选一个材质，覆盖这 ${ids.length} 件的全部 ${totalSlots} 个槽位。`
+    }</div></div>
+    ${hier.length ? `<div class="empty">${hier.map((id) => escHtml(labels.get(id) ?? id)).join('、')}
+      是带动画的层级物件，画面用 GLB 自带材质，覆盖对它无效。</div>` : ''}
+    <div class="foot"><b>多选</b><span>Ctrl/⌘ + 点击增减 · 点空白取消 · 不能拖动</span></div>`;
+  cardEl.classList.remove('hide');
+  posEl = null;
+  cardEl.querySelector('#multiSel')?.addEventListener('change', (e) => {
+    const v = e.target.value;
+    if (!v) return;
+    applyMultiMaterial(v.slice(5));
+  });
+  /* 参数面：只有一个基底时按它渲染；写值时广播到全部选中物件 */
+  if (multiBase) renderMultiParams();
+}
+
+/** 多选下的参数面：schema 与单选同一个来源，写值时**广播**到所有选中物件的全部槽位 */
+function renderMultiParams() {
+  const host = cardEl.querySelector('#slotParams');
+  if (!host) return;
+  host.textContent = '';
+  const base = multiBase;
+  const bp = caps.baseParams[base];
+  /* 值从"这一批的描述符"读：覆盖时写的是同一份，参数面板不需要再猜 */
+  const first = [...multiIds][0];
+  const d = first != null ? slotEdits.get(`${first}:0`)?.desc : null;
+  if (!d) return;
+  const schema = [...(caps.materialParams[base] ?? [])];
+  const OVERLAY_FIELD = {
+    overlaySeam: 'seam', overlayDepth: 'depth', overlayTint: 'tint', overlayColor: 'color',
+    overlayLength: 'length', overlayWidth: 'width', overlayBand: 'band',
+    overlayStagger: 'stagger', overlayRows: 'rows', overlayDist: 'dist',
+    overlayRotate: 'rotate', overlayPose: 'pose',
+  };
+  const pbr = d.pbr ?? (d.pbr = {});
+  const ovCfg = overlayOf(d);
+  const ovKind = ovCfg && ovCfg.texture !== 'none' ? ovCfg.texture : null;
+  if (ovKind && caps.overlayParams?.[ovKind]) {
+    const at = schema.findIndex((p) => p.ir === 'overlayStrength');
+    schema.splice(at >= 0 ? at + 1 : schema.length, 0, ...caps.overlayParams[ovKind]);
+  }
+  const cur = (p) => {
+    const f = OVERLAY_FIELD[p.ir];
+    if (f) return ovCfg?.[f] ?? p.def;
+    switch (p.ir) {
+      case 'color': return pbr.color ?? p.def;
+      case 'roughness': return pbr.roughness ?? p.def;
+      case 'metalness': return pbr.metalness ?? p.def;
+      case 'emissive.intensity': return pbr.emissive?.intensity ?? p.def;
+      case 'emissive.color': return pbr.emissive?.color ?? p.def;
+      case 'textureScale': return pbr.textureScale ?? p.def;
+      case 'textureRotation': return pbr.textureRotation ?? p.def;
+      case 'normalScale': return pbr.normal?.scale ?? p.def;
+      case 'unevennessScale': return d.unevenness?.scale ?? p.def;
+      case 'unevennessRotate90': return d.unevenness?.rotate90 ?? p.def;
+      case 'unevennessAmount': return d.unevenness?.amount ?? p.def;
+      case 'overlayTexture': return overlayOf(d)?.texture ?? p.def;
+      case 'overlayStrength': return overlayOf(d)?.strength ?? p.def;
+      case 'clearcoat': return pbr.clearcoat ?? p.def;
+      case 'clearcoatRoughness': return pbr.clearcoatRoughness ?? p.def;
+      case 'transmission': return pbr.transmission ?? p.def;
+      case 'thickness': return pbr.thickness ?? p.def;
+      case 'attenuationColor': return pbr.attenuationColor ?? p.def;
+      case 'ior': return pbr.ior ?? p.def;
+      case 'blockLight': return pbr.blockLight ?? p.def;
+      case 'sheen': return pbr.sheen ?? p.def;
+      case 'sheenColor': return pbr.sheenColor ?? p.def;
+      case 'sheenRoughness': return pbr.sheenRoughness ?? p.def;
+      case 'anisotropy': return pbr.anisotropy ?? p.def;
+      case 'anisotropyRotation': return pbr.anisotropyRotation ?? p.def;
+      case 'specularIntensity': return pbr.specularIntensity ?? p.def;
+      case 'specularColor': return pbr.specularColor ?? p.def;
+      default: return p.def;
+    }
+  };
+  /* 写描述符（每件每槽一份，保证"存盘 → 重开"是同一份值）+ 广播 patch */
+  const put = (ir, v) => {
+    for (const id of multiIds) {
+      const it = itemsById.get(id);
+      if (!it) continue;
+      const n = Math.max(1, assets[it.asset]?.slots ?? 1);
+      for (let i = 0; i < n; i++) {
+        const dd = slotEdits.get(`${id}:${i}`)?.desc;
+        if (!dd) continue;
+        const f = OVERLAY_FIELD[ir];
+        if (f) { putOverlay(dd, { [f]: v }); continue; }
+        const pp = dd.pbr ?? (dd.pbr = {});
+        switch (ir) {
+          case 'color': pp.color = v; break;
+          case 'roughness': pp.roughness = v; break;
+          case 'metalness': pp.metalness = v; break;
+          case 'emissive.intensity': pp.emissive = { ...(pp.emissive ?? {}), intensity: v }; break;
+          case 'emissive.color': pp.emissive = { ...(pp.emissive ?? {}), color: v }; break;
+          case 'textureScale': pp.textureScale = v; break;
+          case 'textureRotation': pp.textureRotation = v; break;
+          case 'normalScale': pp.normal = { ...(pp.normal ?? {}), map: pp.normal?.map ?? null, scale: v }; break;
+          case 'unevennessScale': dd.unevenness = { ...(dd.unevenness ?? {}), scale: v }; break;
+          case 'unevennessRotate90': dd.unevenness = { ...(dd.unevenness ?? {}), rotate90: v }; break;
+          case 'unevennessAmount': dd.unevenness = { ...(dd.unevenness ?? {}), amount: v }; break;
+          case 'overlayTexture': {
+            const prev = overlayOf(dd);
+            dd.overlay = { texture: v, strength: prev?.strength ?? 100 };
+            delete dd.pattern;
+            delete dd.patternAmount;
+            break;
+          }
+          case 'overlayStrength': putOverlay(dd, { strength: v }); break;
+          case 'clearcoat': pp.clearcoat = v; break;
+          case 'clearcoatRoughness': pp.clearcoatRoughness = v; break;
+          case 'transmission': pp.transmission = v; break;
+          case 'thickness': pp.thickness = v; break;
+          case 'attenuationColor': pp.attenuationColor = v; break;
+          case 'ior': pp.ior = v; break;
+          case 'blockLight': pp.blockLight = v; break;
+          case 'sheen': pp.sheen = v; break;
+          case 'sheenColor': pp.sheenColor = v; break;
+          case 'sheenRoughness': pp.sheenRoughness = v; break;
+          case 'anisotropy': pp.anisotropy = v; break;
+          case 'anisotropyRotation': pp.anisotropyRotation = v; break;
+          case 'specularIntensity': pp.specularIntensity = v; break;
+          case 'specularColor': pp.specularColor = v; break;
+          default: return;
+        }
+      }
+    }
+  };
+  const broadcast = (ir, v) => {
+    const params = ir === 'emissive.intensity' ? { emissive: { intensity: v } }
+      : ir === 'emissive.color' ? { emissive: { color: v } }
+      : { [ir]: v };
+    const ops = [];
+    for (const id of multiIds) {
+      const it = itemsById.get(id);
+      if (!it) continue;
+      const n = Math.max(1, assets[it.asset]?.slots ?? 1);
+      for (let i = 0; i < n; i++) ops.push({ op: 'materialParams', id, slot: i, params });
+    }
+    if (ops.length) renderer.patch(ops);
+  };
+  const reRender = () => renderMultiParams();
+
+  let lastGroup = null;
+  const rowOf = new Map();
+  for (const p of schema) {
+    const value = cur(p);
+    if (p.group !== lastGroup) {
+      lastGroup = p.group;
+      const grp = document.createElement('div');
+      grp.className = 'grp';
+      grp.textContent = p.group;
+      host.appendChild(grp);
+    }
+    let el;
+    const on = (v) => { put(p.ir, v); broadcast(p.ir, v); };
+    if (p.type === 'color') {
+      el = document.createElement('div');
+      el.className = 'prow colors';
+      el.innerHTML = `<span>${p.label}</span><div class="swatches"><input type="color" value="${value}"></div>`;
+      el.querySelector('input').addEventListener('input', (e) => on(e.target.value));
+    } else if (p.type === 'enum') {
+      el = document.createElement('div');
+      el.className = 'prow';
+      el.innerHTML = `<span>${p.label}</span><select>${(p.options ?? [])
+        .map((o) => `<option value="${o}"${o === value ? ' selected' : ''}>${p.optionLabels?.[o] ?? o}</option>`)
+        .join('')}</select>`;
+      el.querySelector('select').addEventListener('change', (e) => {
+        on(e.target.value);
+        if (p.ir === 'overlayTexture' || p.ir === 'overlayStagger') reRender();
+      });
+    } else if (p.type === 'bool') {
+      el = document.createElement('div');
+      el.className = 'prow check';
+      el.innerHTML = `<span>${p.label}</span><input type="checkbox"${value === true ? ' checked' : ''}>`;
+      el.querySelector('input').addEventListener('change', (e) => on(e.target.checked));
+    } else {
+      el = rangeRow(p.label, value, p.min ?? 0, p.max ?? 1, p.step ?? 0.01, on,
+        fmtMeters(p.unit, p.step ?? 0.01));
+    }
+    rowOf.set(p.ir, el);
+    host.appendChild(el);
+  }
+  const staggerNow = ovCfg?.stagger ?? caps.overlayDefault?.[ovKind]?.stagger ?? 'rows';
+  if (staggerNow === 'random') {
+    for (const ir of ['overlayRows', 'overlayDist']) {
+      const row = rowOf.get(ir);
+      if (!row) continue;
+      row.style.opacity = '0.35';
+      row.querySelectorAll('input').forEach((inp) => { inp.disabled = true; });
+    }
+  }
+  void bp;
+}
+
+/** 把一个基底覆盖到多选物件的全部槽位，并停在这个基底上（进入可调参状态） */
+function applyMultiMaterial(base) {
+  const bp = caps.baseParams[base];
+  const ids = [...multiIds];
+  const ops = [];
+  for (const id of ids) {
+    const it = itemsById.get(id);
+    const asset = it && assets[it.asset];
+    if (!it || !asset) continue;
+    const slotCount = Math.max(1, asset.slots);
+    for (let i = 0; i < slotCount; i++) {
+      const entry = {
+        kind: 'base',
+        base,
+        desc: {
+          base,
+          surface: {
+            size: [...(bp?.size ?? [1, 1])],
+            colors: [...(bp?.colors ?? ['#cccccc'])],
+            params: [...(bp?.params ?? [0])],
+            seed: bp?.seed ?? (7 + i * 13),
+          },
+        },
+        edited: true,
+      };
+      slotEdits.set(`${id}:${i}`, entry);
+      ops.push({ op: 'materials', id, slots: Object.assign(
+        new Array(it.materials.length).fill(undefined), { [i]: entry.desc }) });
+    }
+  }
+  if (ops.length) renderer.patch(ops);
+  multiBase = base;
+  syncWallGeometry();
+  renderCard();
+}
+
 function renderCard() {
+  /* 多选：一块覆盖槽，覆盖这批物件的全部槽位 */
+  if (isMulti()) { renderMultiCard(); return; }
   const it = itemsById.get(selectedId);
   const asset = it && assets[it.asset];
   if (!it || !asset) return;
@@ -3925,6 +4468,12 @@ function renderCard() {
 }
 
 const setSelected = (id) => {
+  /* 单选会清掉多选：两套选中态不能并存（卡片只有一块，语义也互斥） */
+  if (multiIds.size) {
+    multiIds.clear();
+    multiBase = null;
+    updateMultiBoxes();
+  }
   if (id === selectedId) return;
   selectedId = id;
   posEl = null;
@@ -3940,6 +4489,69 @@ const setSelected = (id) => {
   activeSlot = -1;
   renderCard();
 };
+
+/** 多选态下切换一件：已选则移出，未选则加入。灯卡随之收起。
+ *
+ *  从单选进入多选时，**当前单选的那件也算进来** —— 用户的心智是"我已经选了 A，
+ *  再加 B 和 C"，不是"A 被顶掉了"。第一版没带，导致覆盖材质时 A 不生效
+ *  （表现：只有第 2 个及以后的变了）。 */
+const toggleMulti = (id) => {
+  const wasEmpty = multiIds.size === 0;
+  if (wasEmpty && selectedId != null && selectedId !== id) multiIds.add(selectedId);
+  if (multiIds.has(id)) multiIds.delete(id); else multiIds.add(id);
+  /* 多选集合变了 → 之前那次覆盖的选择框失效（见 multiBase 的注释） */
+  multiBase = null;
+  lampEditor?.select(null);
+  if (multiIds.size === 0) {
+    /* 退到 0 件：回到"什么都没选"，卡片收起 */
+    selRoot.visible = false;
+    selDepthRoot.visible = false;
+    slotRoot.visible = false;
+    cardEl.classList.add('hide');
+    updateMultiBoxes();
+    return;
+  }
+  selRoot.visible = false;
+  selDepthRoot.visible = false;
+  slotRoot.visible = false;
+  selectedId = null;
+  renderCard();
+  updateMultiBoxes();
+};
+
+/** 多选时每件各画一个角标（复用选中的那套蓝框材质与几何缓存）。
+ *  尺寸必须用**局部**包围盒 + 外扩 12mm，和单选完全一个口径：代理矩阵里本来就带
+ *  缩放/旋转，用世界尺寸再乘矩阵等于把缩放乘两次（旋转过的物件框会飞到别处）。 */
+const multiRoots = [];
+function updateMultiBoxes() {
+  const ids = [...multiIds];
+  while (multiRoots.length < ids.length) {
+    const g = new THREE.Group();
+    g.matrixAutoUpdate = false;
+    const solid = new LineSegments2(new LineSegmentsGeometry(), selMat);
+    solid.frustumCulled = false;
+    solid.renderOrder = 20;
+    g.add(solid);
+    g.visible = false;
+    renderer.overlay.add(g);
+    multiRoots.push({ g, solid });
+  }
+  multiRoots.forEach((m, i) => {
+    const id = ids[i];
+    const proxy = id != null ? proxies.get(id) : null;
+    const item = id != null ? itemsById.get(id) : null;
+    const asset = proxy && item ? assets[item.asset] : null;
+    if (!proxy || !asset) { m.g.visible = false; return; }
+    const b = asset.bounds;
+    const local = [0, 1, 2].map((k) => Math.abs(b[1][k] - b[0][k]) + 0.024);
+    m.solid.geometry = bracketGeometry(local[0], local[1], local[2]);
+    const c = [0, 1, 2].map((k) => (b[1][k] + b[0][k]) / 2);
+    m.g.matrix.copy(proxy.matrix).multiply(ASSET_Y_TO_Z)
+      .multiply(new THREE.Matrix4().makeTranslation(c[0], c[1], c[2]));
+    m.g.matrixWorldNeedsUpdate = true;
+    m.g.visible = true;
+  });
+}
 
 /* ── 删除 / 复制物件 ───────────────────────────────────────────────────
  * 两者都改的是"场景 JSON 这份真相"，然后照例整场重装配：setScene 是所有权
@@ -4371,16 +4983,24 @@ canvas.addEventListener('pointerdown', (e) => {
   setRay(e);
   const hit = raycaster.intersectObjects(pickables, false)[0];
   if (!hit) {
-    setSelected(null);
-    press = null;
+    /* 空白处按下：**不能**立刻取消选中 —— 这一次手势很可能只是转视角。
+       和点未选中物件同一个口径：按下只做预备，松手时没越过阈值才算"点击空白"
+       （这时才取消选中），越过阈值就是转视角，选中状态原样留着。 */
+    press = { id: null, mode: 'blank', x: e.clientX, y: e.clientY, moved: false };
     return;
   }
 
   const proxy = hit.object;
+  /* Ctrl/⌘ + 点击：多选增减。多选态下**一律**走这条路 —— 拖动在多选里没有定义，
+     所以按下时不关相机、不捕获指针，和"没选中"一样交给 OrbitControls。 */
+  if (e.ctrlKey || e.metaKey) {
+    press = { id: proxy.name, mode: 'multi', x: e.clientX, y: e.clientY, moved: false };
+    return;
+  }
   /* 固定壳体：能点选（改材质 / 开关门），但**不能拖** ——
      按下时和"没选中"一样交给 OrbitControls，拖动就是转视角。 */
   const fixed = itemsById.get(proxy.name)?.fixed === true;
-  /* 按下只做"预备"，两条路都等阈值判定，绝不在按下时选中 */
+  /* 多选态下点普通物件 = 退出多选、选中这一件（setSelected 会清多选） */
   if (proxy.name !== selectedId || fixed) {
     /* 没选中：让 OrbitControls 照常接管这次按下 —— 一动就是转视角。
        我们不能关 controls，也不能吞掉 pointerdown。 */
@@ -4442,8 +5062,9 @@ canvas.addEventListener('pointermove', (e) => {
     const dx = e.clientX - press.x, dy = e.clientY - press.y;
     if (dx * dx + dy * dy < DRAG_THRESHOLD * DRAG_THRESHOLD) return;   // 3px 内仍算"还没动"
     press.moved = true;
-    if (press.mode === 'camera') {
-      /* 没选中的物件（以及所有固定壳体）：这点位移归 OrbitControls，既不动物体也不改选中 */
+    if (press.mode === 'camera' || press.mode === 'multi' || press.mode === 'blank') {
+      /* 没选中的物件（以及所有固定壳体、多选手势、空白处按下）：这点位移归
+         OrbitControls，既不动物体也不改选中 */
       pointerMode = 'camera';
       return;
     }
@@ -4488,6 +5109,15 @@ const endPointer = (e) => {
   }
   if (!press && !drag) return;
   if (drag) renderer.endInteractive();
+  /* Ctrl/⌘ + 点击：多选增减（越过阈值的那次是转视角，不改选中） */
+  if (press && press.mode === 'multi' && !press.moved && e?.type !== 'pointercancel') {
+    toggleMulti(press.id);
+  }
+  /* 空白处：只有"松手时还没越过阈值"才算点击空白（取消选中）；
+     越过阈值的那次是转视角，选中状态原样留着。 */
+  if (press && press.mode === 'blank' && !press.moved && e?.type !== 'pointercancel') {
+    setSelected(null);
+  }
   /* 没选中的物件：只有"松手时还没越过阈值"才算点击，这一刻才选中；
      已经越过阈值的那次手势是转视角，不改选中。pointercancel 也不当点击。 */
   if (press && press.mode === 'camera' && !press.moved && e?.type !== 'pointercancel'
@@ -4981,6 +5611,16 @@ window.__dbg = {
     return out;
   },
   select: (id) => { setSelected(id); updateSelectionUi(); },
+  /** 多选（Ctrl/⌘ + 点击）：toggle 增减一件，ids 读当前多选，clear 清空 */
+  multi: {
+    toggle: (id) => toggleMulti(id),
+    ids: () => [...multiIds],
+    clear: () => { multiIds.clear(); multiBase = null; selRoot.visible = false;
+      selDepthRoot.visible = false; slotRoot.visible = false; cardEl.classList.add('hide');
+      updateMultiBoxes(); },
+    base: () => multiBase,
+    apply: (base) => applyMultiMaterial(base),
+  },
   /* 拖动回归用：拾取代理的 matrix 与 matrixWorld 是否同步。
      只写 matrix 不调 updateMatrixWorld 的话，射线会一直打在拖动前的位置。 */
   proxySync: (id) => {
@@ -5008,6 +5648,15 @@ window.__dbg = {
   door: () => ({ angle: door.angle }),
   /* 复制相机视角：view() 是按钮复制的那个对象，setView() 用它把画面摆回去 */
   setView: (v) => applyView(v),
+  /** 墙体几何：挖孔版本的切换（UI 换材质会自动调；调试口直接 patch 之后要手动调一次） */
+  syncWallGeometry: () => syncWallGeometry(),
+  wallContacts: () => wallContacts(Object.fromEntries(
+    Object.entries(spec.shapes).filter(([, d]) => d.type === 'wall'))),
+  wallGeoInfo: () => Object.fromEntries(Object.entries(wallGeos).map(([id, g]) => [id, {
+    full: g.full.getAttribute('position').count / 3,
+    cut: g.cut ? g.cut.getAttribute('position').count / 3 : null,
+    contacts: g.contacts.map((k) => `${k.a}|${k.b}@${'xyz'[k.ax]}=${k.c.toFixed(2)}`),
+  }])),
   slotFrame: () => ({
     visible: slotRoot.visible,
     slot: activeSlot,
