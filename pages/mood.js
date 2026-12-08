@@ -174,8 +174,13 @@ const round = (v, n) => {
  * @param {number} [opts.hour] 初始时刻
  * @param {(s:object)=>void} [opts.onApply] 每次落完值回调一次（快照 s 里有 sky）
  * @param {(hour:number)=>void} [opts.onLamps] 时刻变了：调用者去落每盏灯自己的曲线
+ * @param {boolean} [opts.enabled] 初始是否"跟随时间"。默认 false：进来用**场景文件里的布光**，
+ *   和参考场景一致；拖一下时间条才切到跟随时间（见 setEnabled）
+ * @param {(on:boolean)=>void} [opts.onEnabledChange] 开关变了，调用者去换按钮状态/恢复布光
  */
-export function createMood({ renderer, slots, hour = 16.2, onApply, onLamps }) {
+export function createMood({
+  renderer, slots, hour = 16.2, onApply, onLamps, enabled = false, onEnabledChange,
+}) {
   const el = document.createElement('div');
   el.id = 'mood';
   el.innerHTML = `
@@ -189,6 +194,9 @@ export function createMood({ renderer, slots, hour = 16.2, onApply, onLamps }) {
         <button type="button" data-h="17.7">黄昏</button>
         <button type="button" data-h="22">深夜</button>
       </span>
+      <button type="button" class="mtoggle" id="moodFollow"
+        title="关：用场景文件里的布光（和参考场景一致）。开：整屋光照跟着时刻变">
+        跟随时间</button>
     </div>
     <div class="mtrack">
       <div class="mbar"></div>
@@ -202,14 +210,24 @@ export function createMood({ renderer, slots, hour = 16.2, onApply, onLamps }) {
   const knobEl = el.querySelector('.mknob');
   const rangeEl = el.querySelector('input');
   const btns = [...el.querySelectorAll('.mbtns button')];
+  const followBtn = el.querySelector('#moodFollow');
 
   let current = hour;
+  /**
+   * 是否"跟随时间"。
+   *
+   * 关着的时候时间条照样能拖，但**不覆盖场景文件里的布光** —— 这样进来看到的就是
+   * 参考场景（legacy/scene.html）那套灯：冷白太阳 2.6、暖射灯、冷补光。
+   * 一旦拖时间条就自动打开（拖动 = 你要看这个时刻），按钮也能手动切。
+   */
+  let on = Boolean(enabled);
   /** 最近一次 apply 的完整快照，给 view()/检查脚本用 */
   let last = null;
   const warnings = [];
 
   /** 把某个时刻落进渲染器。幂等：同一时刻重复调用只是重写同一批 uniform */
   const apply = (h = current) => {
+    if (!on) return last;
     const s = moodAt(h);
     last = s;
     const slotPatches = [
@@ -247,7 +265,26 @@ export function createMood({ renderer, slots, hour = 16.2, onApply, onLamps }) {
     }
   };
 
-  const setHour = (h) => {
+  const paintEnabled = () => {
+    el.classList.toggle('follow', on);
+    if (followBtn) followBtn.classList.toggle('on', on);
+  };
+
+  const setEnabled = (v) => {
+    const next = Boolean(v);
+    if (next === on) return on;
+    on = next;
+    paintEnabled();
+    /* 先让调用者收拾（关掉时要恢复场景布光），再落时刻 */
+    onEnabledChange?.(on);
+    if (on) apply(current);
+    return on;
+  };
+
+  /** `auto:false` 只用于初始化：进来先摆好时间条的 UI，不覆盖场景布光 */
+  const setHour = (h, { auto = true } = {}) => {
+    /* 拖时间条 = "我要看这个时刻"，自动切到跟随时间（第一次拖动时） */
+    if (auto && !on) setEnabled(true);
     current = Math.min(24, Math.max(0, Number(h) || 0));
     rangeEl.value = String(Math.round(current * 60));
     paint(current);
@@ -257,13 +294,17 @@ export function createMood({ renderer, slots, hour = 16.2, onApply, onLamps }) {
   };
 
   rangeEl.addEventListener('input', () => setHour(Number(rangeEl.value) / 60));
+  followBtn?.addEventListener('click', () => setEnabled(!on));
+  paintEnabled();
   for (const b of btns) b.addEventListener('click', () => setHour(Number(b.dataset.h)));
 
-  setHour(hour);
+  setHour(hour, { auto: false });
 
   return {
     el,
     get hour() { return current; },
+    get enabled() { return on; },
+    setEnabled,
     get snapshot() { return last; },
     get warnings() { return warnings; },
     label: () => `${hhmm(current)} · ${phaseOf(current)}`,

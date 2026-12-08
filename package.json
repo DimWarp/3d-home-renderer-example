@@ -21,6 +21,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "material:check": "node tools/material-check.mjs",
+    "smoke": "node tools/smoke.mjs",
     "glb:check": "node tools/glb-file-material-check.mjs",
     "lights:check": "node tools/lights-check.mjs",
     "lamp:check": "node tools/lamp-check.mjs",

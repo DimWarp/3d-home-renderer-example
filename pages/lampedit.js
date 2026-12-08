@@ -222,6 +222,8 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
   const warnings = [];
   /** 鼠标悬停在曲线上时的高亮：{ hour, value }；移开就清掉 */
   let hover = null;
+  /** 时刻曲线是否参与。关掉 = 固定布光（灯就按设置亮度直出，和场景文件一致） */
+  let curvesOn = true;
 
   const slotSpec = (slot) => spec.lights.slots[slot] ?? null;
   /** 逐轴位置锁：存在场景文件的灯槽上，重开页面还在 */
@@ -248,7 +250,7 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
   const intensityOf = (slot, hour = getHour()) => {
     const st = state.get(slot);
     if (!st) return 0;
-    return round(st.base * curveAt(hour, st.curve), 4);
+    return round(st.base * (curvesOn ? curveAt(hour, st.curve) : 1), 4);
   };
 
   /** 卡片上那个"此刻 X"：拖顶部时间条时它必须跟着跳，不能停在打开卡片那一刻 */
@@ -773,6 +775,12 @@ export function createLampEditor({ renderer, spec, slots, describeSlot, getHour,
     get warnings() { return warnings; },
     select,
     applyAt,
+    get curvesEnabled() { return curvesOn; },
+    setCurvesEnabled(v) {
+      curvesOn = Boolean(v);
+      applyAt();
+      if (selected != null) render();
+    },
     dragTo,
     refreshPos,
     /** 给视口拖动用：当前选中灯的三轴位置锁 */

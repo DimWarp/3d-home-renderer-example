@@ -18,7 +18,7 @@
           "#6a431f"
         ],
         "params": [
-          14,
+          8,
           0.9,
           0.12,
           0.46
@@ -28,14 +28,61 @@
       "pattern": {
         "kind": "plank",
         "cell": [
-          1.9,
-          0.4
+          1,
+          0.15
         ],
         "offset": 0,
         "jitter": 1,
         "seam": 0.0055,
         "depth": 0.58,
-        "tint": 0,
+        "tint": 0.14,
+        "color": "#2a1a0e"
+      },
+      "bump": {
+        "scale": 30,
+        "amount": 0.16,
+        "aspect": [
+          0.2,
+          1,
+          1
+        ]
+      },
+      "pbr": {
+        "color": "#ffffff",
+        "roughness": 1
+      }
+    },
+    "floor-oak-study": {
+      "base": "oak",
+      "surface": {
+        "size": [
+          1.6,
+          0.4
+        ],
+        "colors": [
+          "#c99a62",
+          "#93612e",
+          "#6a431f"
+        ],
+        "params": [
+          8,
+          0.9,
+          0.12,
+          0.46
+        ],
+        "seed": 16
+      },
+      "pattern": {
+        "kind": "plank",
+        "cell": [
+          1,
+          0.15
+        ],
+        "offset": 0,
+        "jitter": 1,
+        "seam": 0.0055,
+        "depth": 0.58,
+        "tint": 0.14,
         "color": "#2a1a0e"
       },
       "bump": {
@@ -255,11 +302,21 @@
   "shapes": {
     "floor": {
       "type": "box",
-      "w": 8,
+      "w": 5,
       "h": 4,
       "d": 0.12,
       "uvMeters": [
-        8,
+        5,
+        4
+      ]
+    },
+    "floor-study": {
+      "type": "box",
+      "w": 3,
+      "h": 4,
+      "d": 0.12,
+      "uvMeters": [
+        3,
         4
       ]
     },
@@ -488,7 +545,7 @@
       "id": "floor",
       "asset": "floor",
       "pos": [
-        0,
+        -1.5,
         0,
         -0.06
       ],
@@ -496,7 +553,21 @@
       "materials": [
         "floor-oak"
       ],
-      "label": "地板"
+      "label": "地板 · 客厅"
+    },
+    {
+      "id": "floor-study",
+      "asset": "floor-study",
+      "pos": [
+        2.5,
+        0,
+        -0.06
+      ],
+      "fixed": true,
+      "materials": [
+        "floor-oak-study"
+      ],
+      "label": "地板 · 书房"
     },
     {
       "id": "wall-back-l",
@@ -1022,8 +1093,8 @@
     "slots": [
       {
         "type": "sun",
-        "color": "#fff1dc",
-        "intensity": 2.1,
+        "color": "#d6e6ff",
+        "intensity": 2.6,
         "dir": [
           -28,
           42
@@ -1032,9 +1103,9 @@
       },
       {
         "type": "hemi",
-        "skyColor": "#a9bdd8",
-        "groundColor": "#30261e",
-        "intensity": 0.65
+        "skyColor": "#b9d2ff",
+        "groundColor": "#7a6045",
+        "intensity": 1.7
       },
       {
         "type": "point",

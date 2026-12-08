@@ -20,6 +20,11 @@ import { HomeRenderer } from '3d-home-renderer';
 import { createMood, moodAt } from './mood.js';
 import { createLightGizmos, rotFromTarget } from './lights.js';
 import { createLampEditor } from './lampedit.js';
+import { applyStoredShape, createWoodTune } from './woodtune.js';
+
+/* 木纹形状调参（临时）：必须在 new HomeRenderer 之前把面板存的值挂到 globalThis，
+   库初始化材质 uniform 时读它。固化后连同 woodtune.js 一起删。 */
+applyStoredShape();
 
 const hud = document.getElementById('hud');
 const canvas = document.getElementById('view');
@@ -889,6 +894,36 @@ function syncLightGizmos() {
   lightGizmos.sync(lightGizmoEntries());
 }
 
+/**
+ * 固定布光：把灯按**场景文件里写的值**原样推回，关掉时刻曲线。
+ *
+ * 为什么需要它：mood 会按时刻重算太阳颜色/强度（16 点是一盏暖橙的落日），
+ * 而参考场景 legacy/scene.html 用的是场景文件那套冷白太阳。两边色温差这么远，
+ * 同一块蜜色橡木当然不像同一种料。关掉"跟随时间"就回到场景文件，和参考场景一致。
+ */
+function restoreSceneLights() {
+  const slots = (spec.lights?.slots ?? []).map((s, slot) => ({
+    slot,
+    intensity: s.intensity ?? 0,
+    ...(s.color ? { color: s.color } : {}),
+    ...(s.dir ? { dir: s.dir } : {}),
+    /* 场景文件已经是库口径（米 / Y-up），不需要再转一次 */
+    ...(s.pos ? { pos: s.pos } : {}),
+    ...(s.target ? { target: s.target } : {}),
+    ...(typeof s.angle === 'number' ? { angle: s.angle } : {}),
+    ...(typeof s.distance === 'number' ? { distance: s.distance } : {}),
+    ...(typeof s.penumbra === 'number' ? { penumbra: s.penumbra } : {}),
+  }));
+  const w = renderer.setLights({ slots });
+  if (w.length) warnings.push(...w);
+  renderer.setRender({
+    environmentIntensity: spec.env?.intensity ?? 1,
+    exposure: spec.env?.exposure ?? 0.93,
+  });
+  /* 曲线这时也不能参与，否则灯还是被时刻倍率乘着 */
+  lampEditor?.setCurvesEnabled(false);
+}
+
 /** 场景文件里的整件覆盖（example 自己的扩展字段，不是库的概念）接回库 */
 function applyOverridesFromSpec() {
   const list = [];
@@ -1123,7 +1158,9 @@ async function buildFromSpec() {
      亮度与曲线来自场景文件，所以先 reinit 再从当前时刻落值。 */
   lampsReady = true;
   lampEditor?.reinit(editableLampSlots());
-  lampEditor?.applyAt();
+  /* 跟随时间关着的时候，装配完要回到场景文件的布光（含灯曲线不参与） */
+  if (mood && mood.enabled === false) restoreSceneLights();
+  else lampEditor?.applyAt();
 }
 
 async function reloadScene() {
@@ -2459,6 +2496,65 @@ async function importGlbFile(file) {
     : `请把 ${file.name} 放到 assets/${rel}（开发服务器未开写接口）`, editorApi ? 'ok' : 'warn');
 }
 
+/* ── 木纹调参（临时）──────────────────────────────────────────────
+ *
+ * 应用时必须基于**地板当前生效的描述符**（`slotEdits` 里那份），不能拿
+ * `spec.materials['floor-oak']` 原样重发 —— 那份是场景文件里的初始值，
+ * 用户在槽位面板里把拼缝改成"无"的记录在 slotEdits 里，用旧描述符重发
+ * 等于把缝又变回来（实测过）。所以这里取当前描述符，只改我关心的两个字段。
+ */
+/** 两块地板（客厅 / 书房）。木纹形状是库里的全局常量，改了要**两块都重烤**，
+ *  否则同一块料在两间房会画出两种木纹（面板只重烤一块时就是这个毛病）。 */
+const FLOOR_IDS = ['floor', 'floor-study'];
+/** 某块地板的**原始**配色（纹深浅以它为基准来回拖，不会累积漂移） */
+const toneBaseOf = (id) => {
+  const mid = spec.items.find((p) => p.id === id)?.materials?.[0];
+  return spec.materials?.[mid]?.surface?.colors?.slice() ?? null;
+};
+const hex2rgb = (h) => {
+  const s = String(h).replace('#', '');
+  return [0, 2, 4].map((i) => parseInt(s.slice(i, i + 2), 16));
+};
+const rgb2hex = (c) => `#${c.map((v) => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, '0')).join('')}`;
+/** 晚材/导管相对早材的对比倍率（1 = 原配色，0.3 几乎一片浅色，2 深筋很重） */
+const toneColors = (tone, base) => {
+  if (!base || base.length < 3) return null;
+  const [c0, c1, c2] = base.map(hex2rgb);
+  const mix = (a, b) => a.map((v, i) => Math.round(v + (b[i] - v) * tone));
+  return [c0, mix(c0, c1), mix(c0, c2)].map(rgb2hex);
+};
+
+/** 某块地板 0 号槽当前生效的描述符（含用户在面板里做过的改动） */
+function floorDescNow(id) {
+  const item = spec.items.find((p) => p.id === id);
+  if (!item) return null;
+  return deepClone(slotEntry(item, assets[item.asset], 0).desc);
+}
+
+const woodTune = createWoodTune({
+  /* 应用：形状挂 globalThis（库读它），再把环数与配色写进**当前描述符**重烤。
+     `fresh: true` 跳过 patch 的材质缓存 —— 描述符可能没变，变的是烘焙输入。 */
+  onApply: ({ shape, ring, tone }) => {
+    globalThis.__H3D_WOOD_SHAPE = { ...shape };
+    for (const id of FLOOR_IDS) {
+      const desc = floorDescNow(id);
+      if (!desc?.surface) continue;
+      /* 年轮疏密必须重烤：烘焙路径下 uP.x 已经烤进贴图，只写 uniform 不起作用
+         （实测环数 4→18 平均像素差 0.11，等于没变） */
+      desc.surface.params = [...(desc.surface.params ?? [])];
+      desc.surface.params[0] = ring;
+      const colors = toneColors(tone, toneBaseOf(id));
+      if (colors) desc.surface.colors = colors;
+      /* 缝归用户：重发时把这块地板在面板里改过的纹样层带上，否则"关掉的缝"会回来 */
+      const ov = floorOverlays.get(id);
+      if (ov?.texture) desc.overlay = { ...ov };
+      /* 记回 slotEdits：下次进槽位面板看到的是这一份，不是场景文件里的初始值 */
+      slotEdits.set(`${id}:0`, { kind: 'base', base: desc.base, desc: deepClone(desc) });
+      renderer.patch([{ op: 'materials', id, slots: [desc], fresh: true }]);
+    }
+  },
+});
+
 /* 面板最上面一块：目录选择 + 导入 + 保存。内容不多，直接拼 HTML。 */
 const dirs = [...new Set([
   'imported',
@@ -2532,6 +2628,11 @@ addEventListener('keydown', (e) => {
   }
   if (e.key.toLowerCase() === 'l' && !e.ctrlKey && !e.metaKey && !e.altKey && !isTypingTarget(e.target)) {
     toggleLights();
+    return;
+  }
+  /* W：木纹形状调参面板（临时工具） */
+  if (e.key.toLowerCase() === 'w' && !e.ctrlKey && !e.metaKey && !e.altKey && !isTypingTarget(e.target)) {
+    woodTune.toggle();
     return;
   }
   if ((e.key === 'Delete' || e.key === 'Backspace')
@@ -2702,9 +2803,33 @@ const applySlotMaterial = (item, i, entry) => {
   renderer.patch([{ op: 'materials', id: item.id, slots }]);
 };
 
+/**
+ * 用户在地板材质面板里改过的纹样层（拼缝）设置。
+ *
+ * 为什么要单独记：纹样层是**材质参数**，走 `materialParams` 只写 uniform，描述符里
+ * 的 `pattern` 从不更新。而"重烤贴图"必须重发描述符 —— 于是用户关掉的缝会回来。
+ * 这里把每次改动并进一个 overlay 对象，重烤时一起带上。
+ */
+/** id → 该地板改过的纹样层。两块地板各记各的，互不串。 */
+const floorOverlays = new Map(FLOOR_IDS.map((id) => [id, { texture: null, strength: null }]));
+
+const OVERLAY_PATCH_KEYS = {
+  overlayTexture: 'texture', overlayStrength: 'strength',
+  overlaySeam: 'seam', overlayDepth: 'depth', overlayTint: 'tint', overlayColor: 'color',
+  overlayLength: 'length', overlayWidth: 'width', overlayBand: 'band',
+  overlayStagger: 'stagger', overlayRows: 'rows', overlayDist: 'dist',
+  overlayRotate: 'rotate', overlayPose: 'pose',
+};
+
 const applyParams = (item, i, params) => {
   const entry = slotEdits.get(`${item.id}:${i}`);
   if (entry) entry.edited = true;
+  const ov = floorOverlays.get(item.id);
+  if (ov) {
+    for (const [k, v] of Object.entries(OVERLAY_PATCH_KEYS)) {
+      if (k in params) ov[v] = params[k];
+    }
+  }
   renderer.patch([{ op: 'materialParams', id: item.id, slot: i, params }]);
 };
 
@@ -4638,7 +4763,7 @@ function currentView() {
     },
     render: renderNow(),
     /* 环境时间是画面的一部分：同一个机位、不同时刻，出来是两张完全不同的图 */
-    mood: { hour: r3(mood?.hour ?? 0) },
+    mood: { hour: r3(mood?.hour ?? 0), on: Boolean(mood?.enabled) },
     scene: {
       items: spec.items.length,
       selected: selectedId,
@@ -4670,7 +4795,12 @@ function applyView(v) {
   if (v.pipeline) renderer.setRender(v.pipeline);
   if (v.quality) renderer.setRender(v.quality);
   /* 时刻要在机位之后、选中之前落：它只写灯与环境，和相机无关，但先摆好画面再截图 */
-  if (v.mood && typeof v.mood.hour === 'number') mood?.setHour(v.mood.hour);
+  if (v.mood && typeof v.mood.hour === 'number') {
+    /* 老视角文件没有 `on` 字段：那时只有"跟随时间"这一种，按 true 处理 */
+    const follow = v.mood.on !== false;
+    mood?.setHour(v.mood.hour, { auto: false });
+    mood?.setEnabled(follow);
+  }
   /* 对焦距离是派生值（不进快照），恢复后按相机距离重算 */
   renderer.setRender({ dofFocus: Math.max(0.5, camera.position.distanceTo(controls.target)) });
   if (v.scene) {
@@ -4738,6 +4868,13 @@ document.getElementById('copyView')?.addEventListener('click', async () => {
       renderer,
       slots: { sun, hemi },
       hour: 16.2,
+      /* 进来先用**场景文件的布光**（和参考场景一致）；拖时间条或按开关才跟随时间 */
+      enabled: false,
+      onEnabledChange: (onNow) => {
+        if (!onNow) { restoreSceneLights(); return; }
+        lampEditor?.setCurvesEnabled(true);
+        lampEditor?.applyAt();
+      },
       /* 选了程序化天空时，拖时间条就连天空一起变（背景是纯色/贴图时不动） */
       onApply: applySkyFromMood,
       /* 时刻变了：每盏灯按自己的曲线落一次（只写 uniform，拖时间条一帧一次也不贵），
@@ -4807,6 +4944,9 @@ window.__dbg = {
      （主光方向/颜色/强度、环境强度、曝光、窗光、室内灯系数），检查脚本与出图都用它 */
   mood: {
     hour: () => mood?.hour ?? null,
+    /** 是否跟随时间（false = 用场景文件的布光，和参考场景一致） */
+    enabled: () => mood?.enabled ?? null,
+    follow: (on) => mood?.setEnabled(on),
     set: (h) => mood?.setHour(h),
     label: () => mood?.label() ?? null,
     snapshot: () => mood?.snapshot ?? null,
@@ -4876,6 +5016,11 @@ window.__dbg = {
   /* 光源实体：验收要能问"画了哪几盏、每种几条线、开没开" */
   lightsGizmos: () => lightGizmos.info(),
   toggleLights: (on) => toggleLights(on),
+  /* 临时：木纹调参验证用，等价于在槽位面板里拖一根参数 */
+  applySlotParams: (id, slot, params) => {
+    const item = spec.items.find((p) => p.id === id);
+    if (item) applyParams(item, slot, params);
+  },
   /* 光源编辑器：选中一盏灯、锁定 mood、读回每盏灯的"设置亮度 × 曲线" */
   lamp: {
     select: (slot) => selectLamp(slot),

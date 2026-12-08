@@ -114,6 +114,16 @@ function copyRuntimeAssets() {
         console.warn(`[runtime-assets] ${missing.length} 个被引用文件在 assets/ 下不存在：`);
         for (const m of missing) console.warn(`  - ${m}`);
       }
+      /* 参考场景 `legacy/scene.html` 是**自包含**的一页（three 走 importmap 的 CDN，
+         没有本地资源），所以原样搬，不交给 rollup：它里面的裸模块名 `three`
+         是给浏览器的 importmap 用的，rollup 会当成依赖去解析然后报错。 */
+      const legacyPage = path.join(rootDir, 'legacy', 'scene.html');
+      if (fs.existsSync(legacyPage)) {
+        fs.mkdirSync(path.join(outDir, 'legacy'), { recursive: true });
+        fs.copyFileSync(legacyPage, path.join(outDir, 'legacy', 'scene.html'));
+      } else {
+        console.warn('[runtime-assets] 找不到 legacy/scene.html，首页的「参考场景」卡片会 404');
+      }
       const mode = WITH_INTERIOR ? '含对照页' : '不含对照页';
       console.log(`[runtime-assets] ${mode} · scenes ${scenesForPage.length - noScenes.length} 个 + assets ${n}/${refs.size} 个被引用文件 → ${path.relative(rootDir, outDir) || '.'}`);
     },
