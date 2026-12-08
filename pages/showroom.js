@@ -4941,16 +4941,24 @@ const planeHit = (e, plane) => {
   return raycaster.ray.intersectPlane(plane, p) ? p : null;
 };
 
+/** 拖动平面：过目标点、**面向相机**。射线交点在三个世界轴上都有分量，
+ *  逐轴锁掩码才能真的挡住被锁的轴；钉在水平面上时 Z 恒为常量，Z 永远拖不动。 */
+const facingPlane = (point) => {
+  const n = new THREE.Vector3();
+  camera.getWorldDirection(n);
+  return new THREE.Plane().setFromNormalAndCoplanarPoint(n, point);
+};
+
 function startLampDrag(e, slot) {
   const d = renderer.describe().lights.find((l) => l.slot === slot);
   if (!d?.value.pos) return;
   const pos = d.value.pos;
-  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -pos[2]);
+  const plane = facingPlane(new THREE.Vector3(...pos));
   const hit = planeHit(e, plane);
   if (!hit) return;
   lampDrag = {
     slot, plane, startPoint: hit, startPos: [...pos],
-    locks: lampEditor?.locks(slot) ?? [false, false, false], startClientY: e.clientY,
+    locks: lampEditor?.locks(slot) ?? [false, false, false],
   };
   controls.enabled = false;
   canvas.setPointerCapture(e.pointerId);
@@ -4960,8 +4968,6 @@ let drag = null;
 let pointerMode = null;      // 'camera' | 'drag'
 let press = null;            // 按下后的"预备"状态：还没超过阈值，不知是拖还是点
 const DRAG_THRESHOLD = 3;    // 位移超过 3px 才算拖动；松手没超过 = 单击（选中）
-/** X/Y 都锁住时给一条纯竖直拖动通道：屏幕往上 1px = 抬高 1cm */
-const VERTICAL_PER_PX = 0.01;
 
 const setRay = (e) => {
   const r = canvas.getBoundingClientRect();
@@ -5008,11 +5014,10 @@ canvas.addEventListener('pointerdown', (e) => {
     return;
   }
 
-  /* 已选中：准备拖动物体。先算好水平拖动平面，再挡掉 OrbitControls 的按下，
+  /* 已选中：准备拖动物体。先算好面向相机的拖动平面，再挡掉 OrbitControls 的按下，
      否则同一次手势会既拖物体又转相机。 */
   const startMatrix = proxy.matrix.clone();
-  const z = new THREE.Vector3().setFromMatrixPosition(startMatrix).z;
-  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -z);
+  const plane = facingPlane(new THREE.Vector3().setFromMatrixPosition(startMatrix));
   const startPoint = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(plane, startPoint)) return;
   press = {
@@ -5029,19 +5034,14 @@ canvas.addEventListener('pointermove', (e) => {
   if (lampDrag) {
     const p = planeHit(e, lampDrag.plane);
     if (p) {
-      /* Z-up：水平拖动平面是 XY，第二个分量才是场景 Y（旧代码误用 p.z，
-         而它在平面上恒为常量，所以只能左右拖）。 */
-      const dx = p.x - lampDrag.startPoint.x;
-      const dy = p.y - lampDrag.startPoint.y;
+      /* 面向相机的平面：位移在三个世界轴上都有分量，锁哪轴就把哪轴分量抹掉。
+         于是「没锁的轴都能拖」——垂直拖能抬 Z，锁 XY 后只剩 Z 在动。 */
+      const delta = p.sub(lampDrag.startPoint);
       const locks = lampDrag.locks;
-      /* X/Y 都锁住就没有水平自由度：把屏幕竖直位移换成 Z 的移动。
-         只锁其中一个时仍沿剩下的那个水平轴拖，Z 保持原位。 */
-      const dz = locks[0] && locks[1] && !locks[2]
-        ? -(e.clientY - lampDrag.startClientY) * VERTICAL_PER_PX : 0;
       const pos = [
-        locks[0] ? lampDrag.startPos[0] : lampDrag.startPos[0] + dx,
-        locks[1] ? lampDrag.startPos[1] : lampDrag.startPos[1] + dy,
-        locks[2] ? lampDrag.startPos[2] : lampDrag.startPos[2] + dz,
+        locks[0] ? lampDrag.startPos[0] : lampDrag.startPos[0] + delta.x,
+        locks[1] ? lampDrag.startPos[1] : lampDrag.startPos[1] + delta.y,
+        locks[2] ? lampDrag.startPos[2] : lampDrag.startPos[2] + delta.z,
       ];
       /* 只拖位置：聚光朝向由 rot 决定，库会把派生 target 一起平移 */
       lampEditor?.dragTo(lampDrag.slot, pos);
@@ -5078,14 +5078,11 @@ canvas.addEventListener('pointermove', (e) => {
   const hit = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(drag.plane, hit)) return;
   const delta = hit.sub(drag.startPoint);
-  /* 场景是 Z-up：水平拖动平面是 XY，delta 的第二个分量才是 scene 的 Y。
-     之前误用了 delta.z，而它恒为 0 —— 顺手按 Z-up 口径修正。 */
+  /* 面向相机的平面：三个世界轴都有位移分量。锁哪轴抹掉哪轴，没锁的轴照常拖。 */
   const locks = drag.locks ?? [false, false, false];
   const dx = locks[0] ? 0 : delta.x;
   const dy = locks[1] ? 0 : delta.y;
-  /* X/Y 都锁住时水平面内已经无处可走：给一条纯竖直拖动通道。 */
-  const dz = locks[0] && locks[1] && !locks[2]
-    ? -(e.clientY - drag.y) * VERTICAL_PER_PX : 0;
+  const dz = locks[2] ? 0 : delta.z;
   const m = new THREE.Matrix4().makeTranslation(dx, dy, dz).multiply(drag.startMatrix);
   drag.proxy.matrix.copy(m);
   /* 拾取代理不在场景图里，没人替它更新矩阵 —— 只写 matrix 的话，
