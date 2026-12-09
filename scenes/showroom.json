@@ -14,11 +14,11 @@
         ],
         "colors": [
           "#c99a62",
-          "#93612e",
-          "#6a431f"
+          "#966431",
+          "#704823"
         ],
         "params": [
-          8,
+          8.5,
           0.9,
           0.12,
           0.46
@@ -61,11 +61,11 @@
         ],
         "colors": [
           "#c99a62",
-          "#93612e",
-          "#6a431f"
+          "#966431",
+          "#704823"
         ],
         "params": [
-          8,
+          8.5,
           0.9,
           0.12,
           0.46
@@ -399,6 +399,200 @@
       "pbr": {
         "blockLight": true
       }
+    },
+    "floor-s0": {
+      "base": "marble",
+      "surface": {
+        "size": [
+          1.6,
+          1.6
+        ],
+        "colors": [
+          "#eeebe6",
+          "#948f89",
+          "#b8975e"
+        ],
+        "params": [],
+        "seed": 107
+      },
+      "overlay": {
+        "texture": "tile",
+        "strength": 100,
+        "length": 0.71,
+        "depth": 0.81,
+        "seam": 0.0085,
+        "pose": "rotate4"
+      },
+      "pbr": {
+        "clearcoat": 0.21,
+        "textureScale": 1.22
+      },
+      "unevenness": {
+        "amount": 0.2,
+        "scale": 1.75
+      }
+    },
+    "floor-study-s0": {
+      "base": "whiteoak",
+      "surface": {
+        "size": [
+          1.6,
+          0.4
+        ],
+        "colors": [
+          "#dcc7a4",
+          "#b99a70",
+          "#9b7b55"
+        ],
+        "params": [
+          16,
+          0.8,
+          0.1,
+          0.5
+        ],
+        "seed": 29
+      },
+      "pbr": {
+        "textureScale": 1.66
+      },
+      "overlay": {
+        "texture": "plank",
+        "strength": 100
+      }
+    },
+    "rug-s0": {
+      "base": "knit",
+      "surface": {
+        "size": [
+          0.5,
+          0.5
+        ],
+        "colors": [
+          "#d9ccb5",
+          "#b3a488",
+          "#ece2cf"
+        ],
+        "params": [
+          9,
+          13
+        ],
+        "seed": 172
+      },
+      "pbr": {
+        "textureScale": 0.53,
+        "textureRotation": 90,
+        "normal": {
+          "map": null,
+          "scale": 2.32
+        }
+      }
+    },
+    "rug-s1": {
+      "base": "wool",
+      "surface": {
+        "size": [
+          0.2,
+          0.2
+        ],
+        "colors": [
+          "#9c9fa4",
+          "#7a7d82",
+          "#b6b9bd"
+        ],
+        "params": [
+          70
+        ],
+        "seed": 159
+      },
+      "pbr": {
+        "roughness": 1,
+        "textureScale": 0.27
+      }
+    },
+    "sofa-s0": {
+      "base": "linen",
+      "surface": {
+        "size": [
+          0.16,
+          0.16
+        ],
+        "colors": [
+          "#dcd3c3",
+          "#b9ad98",
+          "#ece5d8"
+        ],
+        "params": [
+          90
+        ],
+        "seed": 133
+      },
+      "pbr": {
+        "textureScale": 0.27
+      }
+    },
+    "door-s0": {
+      "base": "whiteoak",
+      "surface": {
+        "size": [
+          1.6,
+          0.4
+        ],
+        "colors": [
+          "#dcc7a4",
+          "#b99a70",
+          "#9b7b55"
+        ],
+        "params": [
+          16,
+          0.8,
+          0.1,
+          0.5
+        ],
+        "seed": 29
+      },
+      "pbr": {
+        "textureScale": 3.37,
+        "textureRotation": 90
+      }
+    },
+    "door-s1": {
+      "base": "paint",
+      "surface": {
+        "size": [
+          1.4,
+          1.4
+        ],
+        "colors": [
+          "#cbb79a"
+        ],
+        "params": [
+          0.92,
+          0.35
+        ],
+        "seed": 250
+      },
+      "pbr": {
+        "textureScale": 0.73,
+        "color": "#ffffff"
+      }
+    },
+    "door-s2": {
+      "base": "metal",
+      "surface": {
+        "size": [
+          1,
+          1
+        ],
+        "colors": [
+          "#2b2f38"
+        ],
+        "params": [
+          0.35,
+          0.1
+        ],
+        "seed": 133
+      },
+      "pbr": {}
     }
   },
   "shapes": {
@@ -566,7 +760,29 @@
         2,
         0.8
       ],
-      "center": "xz-floor-y"
+      "center": "xz-floor-y",
+      "slotTint": {
+        "1": {
+          "color": "#ffffff",
+          "roughness": 1
+        },
+        "2": {
+          "color": "#ffffff",
+          "roughness": 1
+        },
+        "3": {
+          "color": "#ffffff",
+          "roughness": 1
+        },
+        "4": {
+          "color": "#ffffff",
+          "roughness": 1
+        },
+        "5": {
+          "color": "#ffffff",
+          "roughness": 1
+        }
+      }
     },
     "ceiling-fan-free": {
       "file": "imported/ceiling-fan-free.glb",
@@ -689,7 +905,7 @@
       ],
       "fixed": true,
       "materials": [
-        "floor-oak"
+        "floor-s0"
       ],
       "label": "地板 · 客厅"
     },
@@ -703,7 +919,7 @@
       ],
       "fixed": true,
       "materials": [
-        "floor-oak-study"
+        "floor-study-s0"
       ],
       "label": "地板 · 书房"
     },
@@ -810,7 +1026,12 @@
             "color": "#2b4d91"
           }
         }
-      }
+      },
+      "materials": [
+        "door-s0",
+        "door-s1",
+        "door-s2"
+      ]
     },
     {
       "id": "win-frame-l",
@@ -911,8 +1132,8 @@
       "id": "sofa",
       "asset": "sofa",
       "pos": [
-        -2.1548,
-        1.4519,
+        -2.1435,
+        1.5046,
         0
       ],
       "rot": [
@@ -922,6 +1143,11 @@
       ],
       "slots": 6,
       "materials": [
+        "sofa-s0",
+        "file",
+        "file",
+        "file",
+        "file",
         "file"
       ],
       "label": "三人沙发",
@@ -929,15 +1155,20 @@
         1.24,
         1.24,
         1.24
+      ],
+      "lockPos": [
+        false,
+        false,
+        true
       ]
     },
     {
       "id": "ceiling-fan-free",
       "asset": "ceiling-fan-free",
       "pos": [
-        -0.0691,
-        0.0569,
-        1.806
+        -1.8232,
+        0.4282,
+        2.0719
       ],
       "rot": [
         0,
@@ -961,7 +1192,64 @@
             "loop": true
           }
         ]
-      }
+      },
+      "light": {
+        "type": "spot",
+        "color": "#ffd2a1",
+        "intensity": 5,
+        "mood": {
+          "fit": 2,
+          "points": [
+            [
+              0,
+              1
+            ],
+            [
+              6.5,
+              1
+            ],
+            [
+              8,
+              0.15
+            ],
+            [
+              16,
+              0
+            ],
+            [
+              18,
+              0.45
+            ],
+            [
+              20.5,
+              1
+            ],
+            [
+              24,
+              1
+            ]
+          ]
+        },
+        "pos": [
+          -0.627,
+          0,
+          -0.144
+        ],
+        "rot": [
+          0,
+          0
+        ],
+        "shadow": false,
+        "angle": 0.9924,
+        "penumbra": 0.12,
+        "distance": 3,
+        "decay": 1.06
+      },
+      "lockPos": [
+        false,
+        false,
+        true
+      ]
     },
     {
       "id": "a-floor-lamp",
@@ -984,6 +1272,11 @@
         0.14,
         0.14,
         0.14
+      ],
+      "lockPos": [
+        false,
+        false,
+        true
       ]
     },
     {
@@ -1025,6 +1318,57 @@
         0.26,
         0.26,
         0.26
+      ],
+      "light": {
+        "type": "point",
+        "color": "#ffd2a1",
+        "intensity": 13.04,
+        "pos": [
+          0,
+          0,
+          -0.338
+        ],
+        "distance": 3.6,
+        "decay": 0.51,
+        "shadow": false,
+        "mood": {
+          "fit": 2,
+          "points": [
+            [
+              0,
+              1
+            ],
+            [
+              6.5,
+              1
+            ],
+            [
+              8,
+              0.15
+            ],
+            [
+              16,
+              0
+            ],
+            [
+              18,
+              0.45
+            ],
+            [
+              20.5,
+              1
+            ],
+            [
+              24,
+              1
+            ]
+          ]
+        }
+      },
+      "lockPos": [
+        false,
+        false,
+        true
       ]
     },
     {
@@ -1048,6 +1392,11 @@
         0.14,
         0.14,
         0.14
+      ],
+      "lockPos": [
+        false,
+        false,
+        true
       ]
     },
     {
@@ -1066,7 +1415,12 @@
       "materials": [
         "file"
       ],
-      "label": "chair"
+      "label": "chair",
+      "lockPos": [
+        false,
+        false,
+        true
+      ]
     },
     {
       "id": "modern-painting",
@@ -1089,14 +1443,19 @@
         0.03,
         0.03,
         0.03
+      ],
+      "lockPos": [
+        false,
+        true,
+        false
       ]
     },
     {
       "id": "zz-plant-in-ceramic-pot-crafted-by-jerov",
       "asset": "zz-plant-in-ceramic-pot-crafted-by-jerov",
       "pos": [
-        3.5628,
-        -0.6836,
+        3.436,
+        -0.7495,
         0
       ],
       "rot": [
@@ -1112,6 +1471,11 @@
         2.1,
         2.1,
         2.1
+      ],
+      "lockPos": [
+        false,
+        false,
+        true
       ]
     },
     {
@@ -1135,6 +1499,11 @@
         0.13,
         0.13,
         0.13
+      ],
+      "lockPos": [
+        false,
+        false,
+        true
       ]
     },
     {
@@ -1151,13 +1520,19 @@
         -90
       ],
       "materials": [
-        "file"
+        "rug-s0",
+        "rug-s1"
       ],
       "label": "rug",
       "scale": [
         0.5,
         0.5,
         0.5
+      ],
+      "lockPos": [
+        false,
+        false,
+        true
       ]
     },
     {
@@ -1182,6 +1557,11 @@
         1.08,
         1.08,
         1.08
+      ],
+      "lockPos": [
+        false,
+        false,
+        true
       ]
     }
   ],
@@ -1238,7 +1618,23 @@
           2.22
         ],
         "softness": 0.3
-      }
+      },
+      "blockers": [
+        {
+          "box": [
+            [
+              0.94,
+              -2,
+              -0.12
+            ],
+            [
+              1.06,
+              2,
+              2.6
+            ]
+          ]
+        }
+      ]
     }
   },
   "up": "z",

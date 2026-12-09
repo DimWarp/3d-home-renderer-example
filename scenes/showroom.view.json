@@ -2,14 +2,14 @@
   "version": 1,
   "cam": {
     "pos": [
-      5.4,
-      -9.6,
-      5
+      -7.867,
+      -12.57,
+      6.265
     ],
     "target": [
-      -1,
-      -0.3,
-      0.85
+      -1.703,
+      0.615,
+      0.754
     ],
     "fov": 34,
     "near": 0.1,
@@ -18,56 +18,56 @@
   "render": {
     "version": 1,
     "params": {
+      "bloomStrength": 0.03,
+      "bloomRadius": 0.04,
+      "bloomThreshold": 1.45,
       "bloomScale": 0.5,
       "bloomOn": true,
       "aoScale": 0.5,
       "aoRadius": 0.62,
       "aoStrength": 1.2,
-      "fogScale": 0.25,
+      "fogScale": 0.45,
       "fogOn": true,
+      "fogDensity": 0.027,
+      "fogShaft": 0.38,
+      "fogUniform": 0.64,
+      "fogHaze": "#2b2a33",
       "gradeContrast": 1,
       "gradeSaturation": 1,
       "gradeTemperature": 0,
       "gradeLift": 0,
       "gradeVignette": 0,
+      "toneA": 1,
+      "toneB": 0.0245786,
+      "toneC": -0.000090537,
+      "toneD": 0.983729,
+      "toneE": 0.432951,
+      "toneF": 0.238081,
       "dofAperture": 1.6,
       "dofMaxCoC": 7,
       "dofOn": false,
-      "msaa": 0,
+      "msaa": 2,
       "dprCap": 1,
       "shadowSize": 2048,
       "shadowUpdateHz": 0,
+      "shadowAlgorithm": "pcf",
       "shadowRadius": 1,
       "toneMapping": "aces",
       "exposure": 0.93,
       "background": {
         "zenith": "#4a7fc1",
-        "horizon": "#f29487",
+        "horizon": "#d8c6d0",
         "band": 0.25
       },
       "backgroundIntensity": 1,
-      "backgroundBlurriness": 0,
+      "backgroundBlurriness": 0.05,
       "environment": "interior-day",
       "environmentIntensity": 1.02,
-      "environmentRotation": 0,
-      "fogDensity": 0.01,
-      "fogShaft": 0.18,
-      "fogUniform": 0.5,
-      "fogHaze": "#2b2a33",
-      "shadowAlgorithm": "pcf",
-      "toneA": 1,
-      "toneB": 0.0245786,
-      "toneC": -9.0537e-05,
-      "toneD": 0.983729,
-      "toneE": 0.432951,
-      "toneF": 0.238081,
-      "bloomStrength": 0.26,
-      "bloomRadius": 0.16,
-      "bloomThreshold": 0.8
+      "environmentRotation": 0
     }
   },
   "mood": {
-    "hour": 16.2,
-    "on": false
+    "hour": 8.367,
+    "on": true
   }
 }

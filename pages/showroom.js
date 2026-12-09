@@ -20,17 +20,13 @@ import { HomeRenderer } from '3d-home-renderer';
 import { createMood, moodAt } from './mood.js';
 import { createLightGizmos, rotFromTarget } from './lights.js';
 import { createLampEditor } from './lampedit.js';
-import { applyStoredShape, createWoodTune } from './woodtune.js';
-
-/* 木纹形状调参（临时）：必须在 new HomeRenderer 之前把面板存的值挂到 globalThis，
-   库初始化材质 uniform 时读它。固化后连同 woodtune.js 一起删。 */
-applyStoredShape();
 
 const hud = document.getElementById('hud');
 const canvas = document.getElementById('view');
 /* no-store：场景文件是"仓库里的当前真相"，浏览器缓存一份旧的会造成
    "刷新后还是上一版材质、重选一次才对"这种假象（拉取/保存后尤其明显）。 */
-const spec = await (await fetch('../scenes/showroom.json', { cache: 'no-store' })).json();
+/* `let`：导入场景要整份替换它（importSceneFile）。 */
+let spec = await (await fetch('../scenes/showroom.json', { cache: 'no-store' })).json();
 /* 落盘快照：复制视角时判断"场景有没有未保存的改动"（改了的话贴给我的机位也对不上） */
 let specAtLoad = JSON.stringify(spec);
 /* 观看设置单独一份文件（机位 / 渲染参数 / 时刻）。旧版把它们混在场景文件里，
@@ -914,7 +910,7 @@ function buildProxies(nextIr, nextAssets) {
  * 几何只有一个矩阵，门就开不了。层级里框是静止 mesh，门板 + 把手挂在 `hinge`
  * 下；两条 clip（开门 / 关门）驱动 hinge 的旋转，和 GLB 动画走同一条通道。
  *
- * 尺寸写死在这里（固定壳体，只有一扇门）；三个槽的材质存在 item.door.mats 里。 */
+ * 尺寸写死在这里（固定壳体，只有一扇门）；三个槽的材质走库的 IR 通道。 */
 const DOOR_W = 0.9;        // 门洞净宽（场景 y）
 const DOOR_H = 2.25;       // 门洞净高（场景 z）
 const DOOR_FW = 0.05;      // 框宽（贴洞边那一圈）
@@ -926,19 +922,9 @@ const DOOR_KR = 0.03;      // 把手球半径
 const DOOR_MS = 720;
 const DOOR_OPEN_DEG = -90; // 负 = 往 +x 开（俯视顺时针）
 const DOOR_SLOT_NAMES = ['框', '板', '把手'];
-const DOOR_SLOT_KEYS = ['frame', 'leaf', 'knob'];
-
-/** 三个槽的默认材质；item.door.mats 里存覆盖值 */
-const DOOR_MAT_DEFAULTS = {
-  frame: { color: '#e3ddd1', roughness: 0.6, metalness: 0 },
-  leaf: { color: '#e3ddd1', roughness: 0.6, metalness: 0 },
-  knob: { color: '#3c3f45', roughness: 0.35, metalness: 0.8 },
-};
-
 const door = {
   angle: 0,       // 当前角度（度，0 = 关），每帧从 hinge 采样
   hinge: null,    // clone 出来的 hinge 节点（动画驱动它）
-  mats: null,     // { frame, leaf, knob } 三个 three 材质
 };
 
 /** 门的一段旋转 clip：绕**库 Y 轴**（= 场景竖直轴）的四元数关键帧。
@@ -962,12 +948,9 @@ function doorClip(name, fromDeg, toDeg, ms) {
 
 /** 建门的层级资产：框（三根合并）/ 门板 / 把手（两个球合并）。
  *  局部坐标是**库 Y-up**：场景 (x, y, z) → (x, z, −y)，z 都相对门洞中心。 */
-function buildDoorAsset(item) {
-  const mats = {};
-  for (const [k, def] of Object.entries(DOOR_MAT_DEFAULTS)) {
-    mats[k] = new THREE.MeshStandardMaterial({ ...def, ...(item.door?.mats?.[k] ?? {}) });
-  }
-
+function buildDoorAsset() {
+  /* 三个子部件的材质由库的 IR 通道给（`item.materials`），这里只建几何与层级；
+     装配后 syncHierarchyMaterials 把库建的材质套到这三个 mesh 上。 */
   const halfW = DOOR_W / 2;
   const halfH = DOOR_H / 2;
   /* 合页在哪根门框上（场景 y）：**负数** = 靠 −y 那根立柱。
@@ -1008,7 +991,7 @@ function buildDoorAsset(item) {
 
   const root = new THREE.Group();
   root.name = 'door-asset';
-  const frameMesh = new THREE.Mesh(frameGeo, mats.frame);
+  const frameMesh = new THREE.Mesh(frameGeo);
   frameMesh.name = 'door-frame';
   root.add(frameMesh);
 
@@ -1018,12 +1001,12 @@ function buildDoorAsset(item) {
   const hp = lib(0, innerY, 0);
   hinge.position.set(hp[0], hp[1], hp[2]);
 
-  const leafMesh = new THREE.Mesh(leafGeo, mats.leaf);
+  const leafMesh = new THREE.Mesh(leafGeo);
   leafMesh.name = 'door-leaf';
   const lp = lib(0, DOOR_LW / 2, DOOR_LH / 2 + 0.005 - halfH);
   leafMesh.position.set(lp[0], lp[1], lp[2]);
 
-  const knobMesh = new THREE.Mesh(knobGeo, mats.knob);
+  const knobMesh = new THREE.Mesh(knobGeo);
   knobMesh.name = 'door-knobs';
   const kp = lib(0, DOOR_LW - 0.09, 1.0 - halfH);
   knobMesh.position.set(kp[0], kp[1], kp[2]);
@@ -1043,7 +1026,6 @@ function buildDoorAsset(item) {
     slots: 3,
     slotNames: DOOR_SLOT_NAMES,
     uvMeters: [1, 1],
-    doorMats: mats,
     hierarchy: {
       scene: root,
       shift: [0, 0, 0],
@@ -1440,7 +1422,7 @@ async function buildFromSpec() {
 
   /* 隔断门：一个物件三块子部件，走层级路径（和带动画 GLB 一模一样） */
   const doorItem = spec.items.find((i) => i.asset === 'door-asset');
-  if (doorItem) nextAssets['door-asset'] = buildDoorAsset(doorItem);
+  if (doorItem) nextAssets['door-asset'] = buildDoorAsset();
 
   /* GLB 的"文件"材质也登记成 IR 材质：这样物件能像引用内建材质一样引用它，
      一个 `materials: ['file']` 就表示"这个物件的每个槽都用 GLB 原材质"。
@@ -1461,7 +1443,6 @@ async function buildFromSpec() {
   /* 门的真实几何也要参与拾取：开 90° 后门板已经不在 AABB 里，只靠代理盒点不中 */
   const doorPickMeshes = [];
   door.hinge = null;
-  door.mats = null;
 
   for (const p of spec.items) {
     const asset = nextAssets[p.asset];
@@ -1487,7 +1468,6 @@ async function buildFromSpec() {
     if (p.asset === 'door-asset') {
       /* 门：记住动画驱动的 hinge 与三个槽的材质；真实几何进拾取 */
       door.hinge = root.getObjectByName('hinge');
-      door.mats = asset.doorMats;
       root.traverse((o) => {
         if (!o.isMesh) return;
         o.name = p.id;
@@ -2046,6 +2026,12 @@ const syncRowValue = (p) => {
   } else if (isSelect(p)) {
     const sel = row.querySelector('select');
     if (sel) sel.value = String(v);
+  } else if (p.type === 'color') {
+    /* 颜色不走数字格式化：`Number('#2b2a33')` 是 NaN，右侧会显示一个 NaN */
+    const inp = row.querySelector('input');
+    if (inp) inp.value = String(v);
+    const val = row.querySelector('.val');
+    if (val) val.textContent = '';
   } else {
     const range = row.querySelector('input');
     const val = row.querySelector('.val');
@@ -2825,27 +2811,6 @@ function exportBundle() {
   return { version: 1, scene: sceneForDisk(spec), view: viewForDisk() };
 }
 
-async function saveView() {
-  syncSpec();
-  const json = `${JSON.stringify({ version: 1, ...viewForDisk() }, null, 2)}\n`;
-  if (editorApi) {
-    try {
-      const r = await fetch(`/__editor/scene?path=${encodeURIComponent('scenes/showroom.view.json')}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: json,
-      });
-      if (!r.ok) throw new Error(await r.text());
-      edStatus(`已写回 scenes/showroom.view.json · ${(json.length / 1024).toFixed(1)} KB`, 'ok');
-    } catch (e) {
-      edStatus(`写回失败：${e.message}`, 'err');
-    }
-    return;
-  }
-  downloadJson('showroom.view.json', { version: 1, ...viewForDisk() });
-  edStatus('已下载 showroom.view.json（无写接口，需手动替换 scenes/）', 'warn');
-}
-
 /* ── 复制 / 下载 ─────────────────────────────────────────────────────── */
 
 /** 复制文本。剪贴板 API 在非安全上下文或大文本上会失败，退回到 execCommand */
@@ -2891,29 +2856,84 @@ function flashBtn(btn, text, ok) {
   }, 1400);
 }
 
+/**
+ * 保存场景：**场景 + 视角一起落盘**。
+ *
+ * 两个文件各管各的（`scenes/showroom.json` 与 `scenes/showroom.view.json`），但一次按钮
+ * 写两份 —— 分开两个按钮的话，"保存了场景忘了存视角"会让人对着旧机位调半天。
+ * 视角那一份写失败不回滚场景那一份（已经落盘的那份是真的），只报出来。
+ */
 async function saveScene() {
   syncSpec();
-  /* 观看设置不写进场景文件（见 sceneForDisk），它归"保存视角" */
-  const json = `${JSON.stringify(sceneForDisk(spec), null, 2)}\n`;
+  /* 观看设置不写进场景文件（见 sceneForDisk），它归视角文件 */
+  const sceneJson = `${JSON.stringify(sceneForDisk(spec), null, 2)}\n`;
+  const viewJson = `${JSON.stringify({ version: 1, ...viewForDisk() }, null, 2)}\n`;
+  const kb = (s) => `${(s.length / 1024).toFixed(1)} KB`;
   if (editorApi) {
-    try {
-      const r = await fetch(`/__editor/scene?path=${encodeURIComponent('scenes/showroom.json')}`, {
+    const write = async (path, body) => {
+      const r = await fetch(`/__editor/scene?path=${encodeURIComponent(path)}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: json,
+        body,
       });
       if (!r.ok) throw new Error(await r.text());
+    };
+    try {
+      await write('scenes/showroom.json', sceneJson);
       specAtLoad = JSON.stringify(spec);
-      edStatus(`已写回 scenes/showroom.json · ${(json.length / 1024).toFixed(1)} KB`, 'ok');
     } catch (e) {
-      edStatus(`写回失败：${e.message}`, 'err');
+      edStatus(`场景写回失败：${e.message}`, 'err');
+      return;
+    }
+    try {
+      await write('scenes/showroom.view.json', viewJson);
+      edStatus(`已写回场景 ${kb(sceneJson)} + 视角 ${kb(viewJson)}`, 'ok');
+    } catch (e) {
+      edStatus(`场景已写回，但视角失败：${e.message}`, 'err');
     }
     return;
   }
-  const a = document.createElement('a');
   downloadJson('showroom.json', sceneForDisk(spec));
+  downloadJson('showroom.view.json', { version: 1, ...viewForDisk() });
   specAtLoad = JSON.stringify(spec);   // 下载出来的就是当前内存里的场景
-  edStatus('已下载 showroom.json（无写接口，需手动替换 scenes/）', 'warn');
+  edStatus('已下载 showroom.json + showroom.view.json（无写接口，需手动替换 scenes/）', 'warn');
+}
+
+/** 导出场景：一份 JSON（场景 + 视角），下载到本地 */
+function exportScene() {
+  downloadJson('showroom.bundle.json', exportBundle());
+  edStatus('已导出 showroom.bundle.json（场景 + 视角）', 'ok');
+}
+
+/**
+ * 导入场景：读一份 bundle（场景 + 视角），整场重装配。
+ *
+ * 场景部分走和"导入 GLB"同一条重载路径（`spec` 整体替换 + reloadScene）；视角部分
+ * 在装配完成后调 applyView 摆回去。格式不对就地报出来，不动现有场景。
+ */
+async function importSceneFile(file) {
+  let bundle;
+  try {
+    bundle = JSON.parse(await file.text());
+  } catch (e) {
+    edStatus(`导入失败：不是合法 JSON（${e.message}）`, 'err');
+    return;
+  }
+  const scene = bundle?.scene ?? bundle;      // 只给了场景（没有 view 外层）也认
+  if (!scene || typeof scene !== 'object' || !Array.isArray(scene.items)) {
+    edStatus('导入失败：这份 JSON 里没有 items，不像场景文件', 'err');
+    return;
+  }
+  try {
+    spec = scene;
+    specAtLoad = JSON.stringify(spec);
+    await reloadScene();
+  } catch (e) {
+    edStatus(`导入失败：${e.message}`, 'err');
+    return;
+  }
+  if (bundle?.view) applyView(bundle.view);
+  edStatus(`已导入 ${scene.items.length} 件物件` + (bundle?.view ? ' + 视角' : ''), 'ok');
 }
 
 async function importGlbFile(file) {
@@ -2967,64 +2987,8 @@ async function importGlbFile(file) {
     : `请把 ${file.name} 放到 assets/${rel}（开发服务器未开写接口）`, editorApi ? 'ok' : 'warn');
 }
 
-/* ── 木纹调参（临时）──────────────────────────────────────────────
- *
- * 应用时必须基于**地板当前生效的描述符**（`slotEdits` 里那份），不能拿
- * `spec.materials['floor-oak']` 原样重发 —— 那份是场景文件里的初始值，
- * 用户在槽位面板里把拼缝改成"无"的记录在 slotEdits 里，用旧描述符重发
- * 等于把缝又变回来（实测过）。所以这里取当前描述符，只改我关心的两个字段。
- */
-/** 两块地板（客厅 / 书房）。木纹形状是库里的全局常量，改了要**两块都重烤**，
- *  否则同一块料在两间房会画出两种木纹（面板只重烤一块时就是这个毛病）。 */
+/** 两块地板（客厅 / 书房）：纹样层的改动各记各的，见 floorOverlays */
 const FLOOR_IDS = ['floor', 'floor-study'];
-/** 某块地板的**原始**配色（纹深浅以它为基准来回拖，不会累积漂移） */
-const toneBaseOf = (id) => {
-  const mid = spec.items.find((p) => p.id === id)?.materials?.[0];
-  return spec.materials?.[mid]?.surface?.colors?.slice() ?? null;
-};
-const hex2rgb = (h) => {
-  const s = String(h).replace('#', '');
-  return [0, 2, 4].map((i) => parseInt(s.slice(i, i + 2), 16));
-};
-const rgb2hex = (c) => `#${c.map((v) => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, '0')).join('')}`;
-/** 晚材/导管相对早材的对比倍率（1 = 原配色，0.3 几乎一片浅色，2 深筋很重） */
-const toneColors = (tone, base) => {
-  if (!base || base.length < 3) return null;
-  const [c0, c1, c2] = base.map(hex2rgb);
-  const mix = (a, b) => a.map((v, i) => Math.round(v + (b[i] - v) * tone));
-  return [c0, mix(c0, c1), mix(c0, c2)].map(rgb2hex);
-};
-
-/** 某块地板 0 号槽当前生效的描述符（含用户在面板里做过的改动） */
-function floorDescNow(id) {
-  const item = spec.items.find((p) => p.id === id);
-  if (!item) return null;
-  return deepClone(slotEntry(item, assets[item.asset], 0).desc);
-}
-
-const woodTune = createWoodTune({
-  /* 应用：形状挂 globalThis（库读它），再把环数与配色写进**当前描述符**重烤。
-     `fresh: true` 跳过 patch 的材质缓存 —— 描述符可能没变，变的是烘焙输入。 */
-  onApply: ({ shape, ring, tone }) => {
-    globalThis.__H3D_WOOD_SHAPE = { ...shape };
-    for (const id of FLOOR_IDS) {
-      const desc = floorDescNow(id);
-      if (!desc?.surface) continue;
-      /* 年轮疏密必须重烤：烘焙路径下 uP.x 已经烤进贴图，只写 uniform 不起作用
-         （实测环数 4→18 平均像素差 0.11，等于没变） */
-      desc.surface.params = [...(desc.surface.params ?? [])];
-      desc.surface.params[0] = ring;
-      const colors = toneColors(tone, toneBaseOf(id));
-      if (colors) desc.surface.colors = colors;
-      /* 缝归用户：重发时把这块地板在面板里改过的纹样层带上，否则"关掉的缝"会回来 */
-      const ov = floorOverlays.get(id);
-      if (ov?.texture) desc.overlay = { ...ov };
-      /* 记回 slotEdits：下次进槽位面板看到的是这一份，不是场景文件里的初始值 */
-      slotEdits.set(`${id}:0`, { kind: 'base', base: desc.base, desc: deepClone(desc) });
-      renderer.patch([{ op: 'materials', id, slots: [desc], fresh: true }]);
-    }
-  },
-});
 
 /* 面板最上面一块：目录选择 + 导入 + 保存。内容不多，直接拼 HTML。 */
 const dirs = [...new Set([
@@ -3040,24 +3004,28 @@ edSect.innerHTML = `
     <button class="edbtn" id="edImport" type="button">导入 GLB</button>
   </div>
   <div class="edrow">
-    <button class="edbtn" id="edSave" type="button">保存场景</button>
-    <button class="edbtn" id="edSaveView" type="button" title="机位 / 渲染参数 / 时刻写到 scenes/showroom.view.json">保存视角</button>
+    <button class="edbtn" id="edSave" type="button" title="场景与视角一起写回 scenes/">保存场景</button>
+    <button class="edbtn" id="edExport" type="button" title="场景 + 视角，一份 JSON 下载到本地">导出场景</button>
+    <button class="edbtn" id="edImportScene" type="button" title="读一份导出的 JSON（场景 + 视角），整场替换">导入场景</button>
     <span id="edStatus">${editorApi ? '开发服务器已接写接口' : '只读模式（无写接口）'}</span>
-  </div>
-  <div class="edrow">
-    <button class="edbtn" id="edCopyAll" type="button">复制配置</button>
-    <button class="edbtn" id="edDownload" type="button">下载配置</button>
-    <span class="edhint">场景 + 视角，一份 JSON；下载下来的文件名是 showroom.json</span>
   </div>
   <div class="edrow">
     <button class="edbtn" id="edLights" type="button" title="开关光源编辑：视口里画出灯的位置、朝向和照亮范围（L）">开启光源编辑</button>
     <button class="edbtn" id="edAddLight" type="button" disabled title="先开启光源编辑">添加光源</button>
     <span class="edhint">开启后可点选灯、增删灯、改灯型与参数；太阳/半球光仍由顶部时间条管理</span>
   </div>
-  <input id="edFile" type="file" accept=".glb" multiple hidden>`;
+  <input id="edFile" type="file" accept=".glb" multiple hidden>
+  <input id="edSceneFile" type="file" accept=".json,application/json" hidden>`;
 panelBody.prepend(edSect);
 
 document.getElementById('edImport').addEventListener('click', () => document.getElementById('edFile').click());
+document.getElementById('edImportScene').addEventListener('click', () => document.getElementById('edSceneFile').click());
+document.getElementById('edExport').addEventListener('click', () => exportScene());
+document.getElementById('edSceneFile').addEventListener('change', async (e) => {
+  const f = e.target.files?.[0];
+  e.target.value = '';
+  if (f) await importSceneFile(f);
+});
 
 /** 光源编辑开关：线框可见 + 允许点选/增删/改参数。关闭时连详情卡一起收起 */
 const edLightsBtn = document.getElementById('edLights');
@@ -3078,17 +3046,6 @@ document.getElementById('edFile').addEventListener('change', async (e) => {
   for (const f of files) await importGlbFile(f);
 });
 document.getElementById('edSave').addEventListener('click', () => { saveScene(); });
-document.getElementById('edSaveView').addEventListener('click', () => { saveView(); });
-document.getElementById('edCopyAll').addEventListener('click', async () => {
-  const btn = document.getElementById('edCopyAll');
-  const ok = await copyText(`${JSON.stringify(exportBundle(), null, 2)}\n`);
-  flashBtn(btn, ok ? '已复制 ✓' : '复制失败', ok);
-});
-document.getElementById('edDownload').addEventListener('click', () => {
-  const btn = document.getElementById('edDownload');
-  downloadJson('showroom.json', exportBundle());
-  flashBtn(btn, '已下载 ✓', true);
-});
 /** 输入框/下拉里按 Del 或 Backspace 是编辑文本，不能顺手把物件删了 */
 const isTypingTarget = (el) => el instanceof HTMLElement && (
   el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
@@ -3099,11 +3056,6 @@ addEventListener('keydown', (e) => {
   }
   if (e.key.toLowerCase() === 'l' && !e.ctrlKey && !e.metaKey && !e.altKey && !isTypingTarget(e.target)) {
     toggleLights();
-    return;
-  }
-  /* W：木纹形状调参面板（临时工具） */
-  if (e.key.toLowerCase() === 'w' && !e.ctrlKey && !e.metaKey && !e.altKey && !isTypingTarget(e.target)) {
-    woodTune.toggle();
     return;
   }
   if ((e.key === 'Delete' || e.key === 'Backspace')
@@ -3274,7 +3226,38 @@ const applySlotMaterial = (item, i, entry) => {
   renderer.patch([{ op: 'materials', id: item.id, slots }]);
   /* 材质换了 side 可能跟着变（玻璃强制双面），墙体要重新决定用哪份几何 */
   syncWallGeometry();
+  syncHierarchyMaterials();
 };
+
+/**
+ * 层级物件（带动画的：门、吊扇）的材质同步。
+ *
+ * 这类物件在库里有两套：IR 里一条 `visible:false` 的占位 mesh（材质走库的
+ * patch 通道，下拉与参数面改的都是它），和 `renderer.actors` 里的节点树（真正
+ * 被渲染，材质是 GLB 自带的）。库只负责让节点树动（mixer），不碰材质 —— 所以
+ * 换材质、拖参数都只改到占位，画面不变。这里把占位上的材质按槽位顺序套到
+ * 节点树的 mesh 上：两者来自同一个 GLB / 同一个 buildDoorAsset，遍历顺序一致。
+ *
+ * 参数调整不用另外同步：套上去的是**同一个材质对象**，uniform 天然共享。
+ */
+function syncHierarchyMaterials() {
+  const scene = renderer.actors.parent;
+  for (const p of spec.items) {
+    const asset = assets[p.asset];
+    if (!asset?.hierarchy) continue;
+    let placeholder = null;
+    scene.traverse((o) => { if (!placeholder && o.isMesh && o.name === p.id) placeholder = o; });
+    const root = renderer.actors.children.find((c) => c.name === `actor:${p.id}`);
+    if (!placeholder || !root) continue;
+    const slots = Array.isArray(placeholder.material) ? placeholder.material : [placeholder.material];
+    const meshes = [];
+    root.traverse((o) => { if (o.isMesh) meshes.push(o); });
+    meshes.forEach((m, i) => {
+      const mat = slots[Math.min(i, slots.length - 1)];
+      if (mat && m.material !== mat) m.material = mat;
+    });
+  }
+}
 
 /**
  * 用户在地板材质面板里改过的纹样层（拼缝）设置。
@@ -4218,36 +4201,6 @@ function wireScale(item, proxy) {
   show(curScale());
 }
 
-/** 门的槽位编辑：直接改 three 材质（门走层级，不经库的 IR 材质通道），
- *  同时把覆盖值写回 spec.items[].door.mats，保存/重载都带得走。 */
-function writeDoorMat(item, key, patch) {
-  const p = spec.items.find((x) => x.id === item.id);
-  if (!p) return;
-  p.door = p.door ?? {};
-  p.door.mats = p.door.mats ?? {};
-  p.door.mats[key] = { ...(p.door.mats[key] ?? {}), ...patch };
-}
-
-function wireDoorSlots(item) {
-  cardEl.querySelectorAll('[data-dcolor]').forEach((inp) => {
-    inp.addEventListener('input', () => {
-      const k = inp.dataset.dcolor;
-      if (door.mats?.[k]) door.mats[k].color.set(inp.value);
-      writeDoorMat(item, k, { color: inp.value });
-    });
-  });
-  cardEl.querySelectorAll('[data-drough]').forEach((inp) => {
-    inp.addEventListener('input', () => {
-      const k = inp.dataset.drough;
-      const v = Number(inp.value);
-      if (door.mats?.[k]) door.mats[k].roughness = v;
-      const val = cardEl.querySelector(`[data-dval="${k}"]`);
-      if (val) val.textContent = v.toFixed(2);
-      writeDoorMat(item, k, { roughness: v });
-    });
-  });
-}
-
 /* ── 多选卡片：只有一个「覆盖材质」槽 ─────────────────────────────────
    下拉初值是占位项「请选择覆盖材质」—— 不管各件原来是什么料都不预选，
    预选任何一项都会让人以为"已经是这个材质了"。
@@ -4687,7 +4640,7 @@ function renderCard() {
   const size = worldSize(proxy.matrix.toArray(), asset.bounds);
   let tris = Math.round((asset.geometry.getAttribute('position')?.count ?? 0) / 3);
   /* 门：asset.geometry 只是占位（框），真实三角形在层级节点树里 */
-  if (asset.doorMats) {
+  if (it.asset === 'door-asset') {
     tris = 0;
     asset.hierarchy.scene.traverse((o) => {
       if (!o.isMesh) return;
@@ -4704,27 +4657,16 @@ function renderCard() {
   const slotName = (i) => asset.slotNames?.[i] ?? null;
   const headName = (i) => (slotName(i) ? `${i} · ${slotName(i)}` : `${i} 号槽`);
 
-  /* 门是层级物件：三个子部件各自一个 three 材质，不走库的 IR 材质通道，
-     所以槽位面板换成"每槽一个颜色 + 粗糙度"，直接改 door.mats。 */
-  const isDoorAsset = it.asset === 'door-asset';
-  const slotsHtml = isDoorAsset
-    ? DOOR_SLOT_KEYS.map((k, i) => {
-      const m = door.mats?.[k];
-      if (!m) return '';
-      return `<div class="dslot" data-dslot="${k}">`
-        + `<span class="dname">${DOOR_SLOT_NAMES[i]}</span>`
-        + `<input type="color" value="#${m.color.getHexString()}" data-dcolor="${k}" title="改这一槽的颜色">`
-        + `<input type="range" min="0" max="1" step="0.01" value="${m.roughness}" data-drough="${k}" title="粗糙度">`
-        + `<span class="dval" data-dval="${k}">${m.roughness.toFixed(2)}</span></div>`;
-    }).join('')
-    : Array.from({ length: slotCount }, (_, i) => {
-      const entry = slotEntry(it, asset, i);
-      const nm = slotName(i);
-      return `<div class="slot${nm ? '' : ' nonm'}${i === activeSlot ? ' on' : ''}" data-slot="${i}">`
-        + `<span class="no" title="${nm ?? ''}">${i}</span>`
-        + (nm ? `<span class="snm" title="${nm}">${nm}</span>` : '')
-        + `<select data-slot="${i}">${slotSelectHtml(it, asset, i, entry)}</select></div>`;
-    }).join('');
+  /* 门和别的物件走同一套槽位面板：材质走库的 IR 通道（`item.materials`），
+     节点树的材质由 syncHierarchyMaterials 同步过来。 */
+  const slotsHtml = Array.from({ length: slotCount }, (_, i) => {
+    const entry = slotEntry(it, asset, i);
+    const nm = slotName(i);
+    return `<div class="slot${nm ? '' : ' nonm'}${i === activeSlot ? ' on' : ''}" data-slot="${i}">`
+      + `<span class="no" title="${nm ?? ''}">${i}</span>`
+      + (nm ? `<span class="snm" title="${nm}">${nm}</span>` : '')
+      + `<select data-slot="${i}">${slotSelectHtml(it, asset, i, entry)}</select></div>`;
+  }).join('');
 
   /* 壳体（地板/墙/窗/门）：不可复制删除、不可变换、没有整件覆盖 ——
      卡片只留基本信息、动画片段和材质槽。 */
@@ -4775,7 +4717,7 @@ function renderCard() {
     <div class="sect">动画片段<b id="animTag">${animClips} 段</b></div>
     <div id="animList"></div>
     <div class="sect">材质槽<b id="slotHead">${
-      isDoorAsset ? `${slotCount} 个槽` : (activeSlot >= 0 ? headName(activeSlot) : '未选槽位')
+      activeSlot >= 0 ? headName(activeSlot) : '未选槽位'
     }</b></div>
     ${slotsHtml}
     <div class="params" id="slotParams"></div>
@@ -4796,9 +4738,7 @@ function renderCard() {
     wireBindBox(it, proxy, asset);
   }
   renderAnimations(it, asset);
-  if (isDoorAsset) {
-    wireDoorSlots(it);
-  } else if (activeSlot >= 0) {
+  if (activeSlot >= 0) {
     renderSlotParams(it, asset, activeSlot);
   } else {
     const host = cardEl.querySelector('#slotParams');
@@ -5821,6 +5761,10 @@ onSceneReloaded = () => {
   /* setScene 会把灯与环境重置成 IR 里的值 —— 时间滑杆选的那一刻要重新落一遍，
      否则导入一件家具之后画面会"跳回白天"（窗光板的材质也换了新的，同样要补） */
   mood?.apply();
+  /* 层级物件（门、吊扇）：它们的节点树是 example 自己 clone 的，材质还是 GLB 原材质 /
+     没有材质。库按 IR 建好的材质挂在 `visible:false` 的占位上，装配完必须套一次，
+     否则刷新后整件是白的 —— 直到用户在下拉里随便换一次材质才「突然正常」。 */
+  syncHierarchyMaterials();
 };
 
 /* ── 浮尘 ────────────────────────────────────────────────────────────
@@ -5846,14 +5790,33 @@ dust.points.visible = dustState.on;
 
 /* ── 浮尘：自定义控件（不在 describe 里，它是场景道具不是渲染参数） ──
  *
- * 放"雾与光轴"那一节里：它和光柱是同一件事（被窗光照亮的空气）。
+ * 独立一节（不是"雾"的子项）：浮尘在 example 层，雾在库里，两者是两套东西；
+ * 塞进雾的 secbody 里 DOM 上会缩进，读起来像雾的一个子选项。
  * 三个滑杆都是 uniform，拖动零成本。
  */
 {
-  const sec = [...document.querySelectorAll('#panelBody .sec')]
-    .find((x) => x.querySelector('.seclab')?.textContent === '雾与光轴');
-  const body = sec?.querySelector('.secbody');
-  if (body) {
+  /* 沿用面板里其他节的同一套 DOM（.sec / .sechd / .seclab / .secbody），
+     插在"雾"那一节后面；标题行带一个折叠箭头，和别的节行为一致。 */
+  const fogSec = [...document.querySelectorAll('#panelBody .sec')]
+    .find((x) => x.querySelector('.seclab')?.textContent === '雾');
+  const sec = document.createElement('div');
+  sec.className = 'sec';
+  const open = secOpen.dust !== false;
+  sec.classList.toggle('collapsed', !open);
+  const hd = document.createElement('div');
+  hd.className = 'sechd';
+  hd.innerHTML = '<span class="caret">▾</span><span class="seclab">浮尘</span>';
+  const body = document.createElement('div');
+  body.className = 'secbody';
+  sec.append(hd, body);
+  hd.addEventListener('click', () => {
+    const now = !sec.classList.contains('collapsed');
+    sec.classList.toggle('collapsed', now);
+    secOpen.dust = !now;
+    saveSec();
+  });
+  if (fogSec?.parentNode) fogSec.after(sec); else panelBody.appendChild(sec);
+  {
     const wrap = document.createElement('div');
     wrap.className = 'bgp';
     wrap.innerHTML = `
@@ -6156,9 +6119,9 @@ window.__dbg = {
     renderer.setTransforms([{ id, matrix: m.toArray() }]);
     return true;
   },
-  saveView: () => saveView(),
-  /* 导出配置：场景 + 视角一份 JSON（复制/下载按钮共用它），检查脚本按它断言往返一致 */
+  /* 导出/导入配置：场景 + 视角一份 JSON，检查脚本按它断言往返一致 */
   exportBundle: () => exportBundle(),
+  importBundle: (b) => importSceneFile(new File([JSON.stringify(b)], 'bundle.json')),
   view: () => currentView(),
   syncSpec: () => syncSpec(),
   /* 环境时间：hour() 读当前时刻，set() 摆到某个时刻，snapshot() 是这一刻的全部输出
